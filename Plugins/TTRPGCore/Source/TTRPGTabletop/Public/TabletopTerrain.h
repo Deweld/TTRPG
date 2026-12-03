@@ -8,7 +8,7 @@ enum class ETerrainSurface : uint8 { None, Grass, Stone, Wood, Sand, Water, Lava
 enum class ETerrainPiece : uint8 { None, Pillar, Boulder, Tree, Arch, Stairs, Platform, Count };
 enum class ETerrainTint : uint8 { Natural, Slate, Moss, Ember, Azure, Gold, Violet, Count };
 enum class ETerrainLayer : uint8 { Surface, Piece };
-enum class ETerrainStarter : uint8 { RiverCrossing, RuinedHall };
+enum class ETerrainStarter : uint8 { RiverCrossing, RuinedHall, Skybridge };
 
 /** Two independent decorative layers on the board's existing square or hex cells. */
 struct TTRPGTABLETOP_API FTerrainCell

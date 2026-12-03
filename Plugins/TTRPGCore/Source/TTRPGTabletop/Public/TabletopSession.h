@@ -13,6 +13,7 @@ struct FPlayerCommand
     int32 Value = 0;
     FIntPoint Cell = FIntPoint::ZeroValue;
     FString Text;
+    int32 Level = INDEX_NONE;
 };
 
 // A projection of the assigned map for one guest. Only the fields written by
@@ -22,6 +23,7 @@ struct TTRPGTABLETOP_API FTabletopPlayerSnapshot
     FLocalPlayer Player;
     FMapData Map;
     TArray<FIntPoint> VisibleCells;
+    TArray<FIntVector> VisibleUpperSpaces;
     TArray<FToken> Tokens;
     TMap<FGuid, TSharedPtr<const FTabletopMiniature>> Miniatures;
     TArray<FTabletopScript> Macros;

@@ -74,15 +74,15 @@ FToken* FBoardModel::Selected() { return Tokens.FindByPredicate([this](const FTo
 const FToken* FBoardModel::Selected() const { const FToken* T=Find(SelectedId); return T && IsVisible(*T)?T:nullptr; }
 void FBoardModel::Touch() { ++Revision; }
 bool FBoardModel::IsInside(FIntPoint C) const { return Map().Contains(C); }
-bool FBoardModel::IsVisible(const FToken& T) const { return T.MapId==ActiveMapId && (IsDM() || (!T.bHidden && IsCellVisible(T.Cell))); }
+bool FBoardModel::IsVisible(const FToken& T) const { return T.MapId==ActiveMapId && (IsDM() || (!T.bHidden && IsSpaceVisible(T.Space()))); }
 bool FBoardModel::CanControl(const FToken& T) const { return IsVisible(T) && (IsDM() || T.OwnerId==ViewingPlayerId); }
 const FToken* FBoardModel::TokenAt(FIntPoint C,bool VisibleOnly) const
 {
-    return Tokens.FindByPredicate([&](const FToken& T){return T.MapId==ActiveMapId && T.Cell==C && (!VisibleOnly || IsVisible(T));});
+    return TokenAtSpatial({C.X,C.Y,0},VisibleOnly);
 }
 bool FBoardModel::IsAvailable(FIntPoint C,int32 IgnoreId) const
 {
-    const FToken* T=TokenAt(C,false); return IsInside(C) && !Map().Walls.Contains(C) && (!T || T->Id==IgnoreId);
+    return IsAvailableSpatial({C.X,C.Y,0},IgnoreId);
 }
 void FBoardModel::Log(const FString& Message) { Status=Message; Activity.Insert(Message,0); if(Activity.Num()>6) Activity.SetNum(6); Touch(); }
 void FBoardModel::SetRole(ERole NewRole)
@@ -121,6 +121,7 @@ bool FBoardModel::ResizeMap(int32 Width,int32 Height)
     for(FIntPoint C:Map().Walls) if(!Fits(C)) {Status=TEXT("Resize would cut off walls. Clear them first."); return false;}
     for(const FMapLight& L:Map().Lights) if(!Fits(L.Cell)) {Status=TEXT("Resize would cut off lights."); return false;}
     for(const auto& Terrain:Map().Terrain) if(!Fits(Terrain.Key)) {Status=TEXT("Resize would cut off terrain. Erase affected cells first."); return false;}
+    for(const auto& Tile:Map().SpatialCells) if(!Fits({Tile.Key.X,Tile.Key.Y})) {Status=TEXT("Resize would cut off elevated tiles. Erase affected cells first."); return false;}
     for(const FToken& T:Tokens) if(T.MapId==ActiveMapId && !Fits(T.Cell)) {Status=TEXT("Resize would cut off tokens."); return false;}
     if (Map().Width != Width || Map().Height != Height) LayoutHistory.Remove(ActiveMapId);
     Map().Width=Width; Map().Height=Height; Log(TEXT("Map size updated.")); return true;
@@ -138,12 +139,13 @@ bool FBoardModel::AssignPlayer(int32 Id,int32 MapId)
     for(int32 Y=0; Y<Dest->Height && Free.Num()<Owned.Num(); ++Y) for(int32 X=0; X<Dest->Width && Free.Num()<Owned.Num(); ++X)
     {
         FIntPoint C(X,Y);
-        if(!Dest->Walls.Contains(C) && !Tokens.ContainsByPredicate([&](const FToken& T){return T.MapId==MapId && T.Cell==C;})) Free.Add(C);
+        if(!Dest->Walls.Contains(C) && !Tokens.ContainsByPredicate([&](const FToken& T){return T.MapId==MapId && T.Cell==C && T.Level==0;})) Free.Add(C);
     }
     if(Free.Num()<Owned.Num()) {Status=TEXT("Destination has too few open cells. No changes made."); return false;}
     for(int32 I=0; I<Owned.Num(); ++I)
     {
-        FToken& T=Tokens[Owned[I]]; T.MapId=MapId; T.Cell=Free[I]; T.MovementSpent=0;
+        FToken& T=Tokens[Owned[I]]; T.MapId=MapId; T.Cell=Free[I]; T.Level=0; T.MovementSpent=0;
+        if(Dest->Presentation!=EMapPresentation::Spatial) T.Travel=ETokenTravel::Grounded;
         for(FTabletopScript& Script:Scripts) if(Script.TokenId==T.Id) Script.MapId=MapId;
     }
     P->MapId=MapId; SelectedId=INDEX_NONE;
@@ -156,6 +158,7 @@ void FBoardModel::Select(int32 Id)
 }
 float FBoardModel::PathDistance(const FToken& Token,FIntPoint Goal) const
 {
+    if(Map().Presentation==EMapPresentation::Spatial) return SpatialPathDistance(Token,{Goal.X,Goal.Y,Token.Level});
     if(!IsAvailable(Goal,Token.Id)) return -1;
     struct FNode { FIntPoint Cell; float Score; bool operator<(const FNode& O) const {return Score<O.Score;} };
     TArray<FNode> Open; TMap<FIntPoint,float> Cost; TSet<FIntPoint> Closed;
@@ -186,21 +189,30 @@ float FBoardModel::RemainingMovement(const FToken& T) const
 }
 bool FBoardModel::Move(int32 Id,FIntPoint Cell)
 {
+    const FToken* Token=Find(Id);
+    return MoveSpatial(Id,{Cell.X,Cell.Y,Token?Token->Level:0});
+}
+bool FBoardModel::MoveSpatial(int32 Id,FIntVector Position)
+{
     if(bEnteredSession && Role==ERole::Player && Workspace!=EWorkspace::Gameplay)
     {Status=TEXT("Open Game Play to move tokens."); return false;}
     FToken* T=Tokens.FindByPredicate([Id](const FToken& V){return V.Id==Id;});
     if(!T || !CanControl(*T)) {Status=TEXT("You can only move a token you control on this map."); return false;}
-    if(!IsAvailable(Cell,Id) || (Role==ERole::Player && !IsCellVisible(Cell))) {Status=TEXT("That destination is unavailable."); return false;}
-    if(T->Cell==Cell) return true;
+    if(!IsAvailableSpatial(Position,Id) || (T->Travel==ETokenTravel::Grounded && !Map().HasFloor(Position))
+        || (Role==ERole::Player && !IsSpaceVisible(Position))) {Status=TEXT("That destination is unavailable."); return false;}
+    if(T->Space()==Position) return true;
     if(Role==ERole::Player)
     {
         if(Map().bCombat && ActiveTurnId()!=Id && !T->bOutOfTurn) {Status=TEXT("Wait for your turn, or ask the DM for a movement exception."); return false;}
-        float Cost=PathDistance(*T,Cell), Remaining=RemainingMovement(*T);
+        const float Cost=SpatialPathDistance(*T,Position), Remaining=RemainingMovement(*T);
         if(Cost<0) {Status=TEXT("There is no open path to that destination."); return false;}
         if(Remaining>=0 && Cost>Remaining+.001f) {Status=FString::Printf(TEXT("Movement budget exceeded. %.1f units remain."),Remaining); return false;}
         if(Remaining>=0) T->MovementSpent+=Cost;
     }
-    T->Cell=Cell; Touch(); Log(FString::Printf(TEXT("%s moved to column %d, row %d."),*T->Name,Cell.X+1,Cell.Y+1));
+    T->Cell={Position.X,Position.Y}; T->Level=Position.Z;
+    Log(Map().Presentation==EMapPresentation::Spatial
+        ?FString::Printf(TEXT("%s moved to column %d, row %d, level %d."),*T->Name,Position.X+1,Position.Y+1,Position.Z)
+        :FString::Printf(TEXT("%s moved to column %d, row %d."),*T->Name,Position.X+1,Position.Y+1));
     EmitEvent(TEXT("move"),Id);
     return true;
 }
@@ -232,11 +244,15 @@ void FBoardModel::ResetMovement()
 }
 bool FBoardModel::Place(ETokenKind Kind,FIntPoint Cell)
 {
-    if(!CanEditMap() || !IsAvailable(Cell) || NextId>=1000000 || Tokens.Num()>=512
+    return PlaceSpatial(Kind,{Cell.X,Cell.Y,0});
+}
+bool FBoardModel::PlaceSpatial(ETokenKind Kind,FIntVector Position)
+{
+    if(!CanEditMap() || !IsAvailableSpatial(Position) || !Map().HasFloor(Position) || NextId>=1000000 || Tokens.Num()>=512
         || (Kind!=ETokenKind::Hero && Kind!=ETokenKind::NPC && Kind!=ETokenKind::Prop)) return false;
     if(Kind==ETokenKind::Hero && (!Player() || Player()->MapId!=ActiveMapId)) {Status=TEXT("Assign the selected player to this map before placing their character."); return false;}
     FString Name=Kind==ETokenKind::Hero?TEXT("Adventurer"):Kind==ETokenKind::NPC?TEXT("Scout"):TEXT("Crate");
-    FToken T; T.Id=NextId++; T.Name=FString::Printf(TEXT("%s %d"),*Name,T.Id); T.Cell=Cell; T.Kind=Kind;
+    FToken T; T.Id=NextId++; T.Name=FString::Printf(TEXT("%s %d"),*Name,T.Id); T.Cell={Position.X,Position.Y}; T.Level=Position.Z; T.Kind=Kind;
     T.MapId=ActiveMapId; T.OwnerId=Kind==ETokenKind::Hero?ViewingPlayerId:0; T.bOwnedByPlayer=T.OwnerId==1;
     T.Sheet=TokenDefaults.Sheet; T.Attributes=TokenDefaults.Attributes; T.Bars=TokenDefaults.Bars;
     T.VisionRange=TokenDefaults.VisionRange; T.VisionAngle=TokenDefaults.VisionAngle; T.bDarkvision=TokenDefaults.bDarkvision;
@@ -320,6 +336,7 @@ void FBoardModel::RefreshVision() const
 }
 bool FBoardModel::IsCellVisible(FIntPoint C) const
 {
+    if(Map().Presentation==EMapPresentation::Spatial) return IsSpaceVisible({C.X,C.Y,0});
     if(!IsInside(C)) return false; if(IsDM()) return true;
     if(!Player() || Player()->MapId!=ActiveMapId) return false;
     if(SessionVisibleCells.IsSet()) return SessionVisibleCells->Contains(C);

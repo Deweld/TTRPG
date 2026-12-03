@@ -52,17 +52,37 @@ bool STabletopMap::ImportBackground(const FString& Input)
 }
 FTabletopBoardProjection STabletopMap::BoardProjection(const FGeometry& Geometry) const
 {
-    return FTabletopBoardProjection(Model->Map(), Geometry.GetLocalSize(), Pan, Zoom);
+    return FTabletopBoardProjection(Model->Map(), Geometry.GetLocalSize(), Pan, Zoom, OrbitYaw, OrbitPitch, FocusLevel());
 }
 
 FIntPoint STabletopMap::CellAt(const FGeometry& Geometry, FVector2D LocalPoint) const
 {
-    return Model->Map().CellFromPoint(BoardProjection(Geometry).FromScreen(LocalPoint));
+    return CellAtLevel(Geometry,LocalPoint,FocusLevel());
+}
+
+FIntPoint STabletopMap::CellAtLevel(const FGeometry& Geometry,FVector2D LocalPoint,int32 Level) const
+{
+    return Model->Map().CellFromPoint(BoardProjection(Geometry).FromScreenAtLevel(LocalPoint,Level));
+}
+
+bool STabletopMap::IsSpatialMap() const { return Model->Map().Presentation==EMapPresentation::Spatial; }
+
+void STabletopMap::SetFocusLevel(int32 Level)
+{
+    SpatialLevel=FMath::Clamp(Level,0,FMapData::MaxLevel);
+    Hover={-1,-1};
+    ClearPointerGesture();
+}
+
+void STabletopMap::OrbitBy(double YawDelta,double PitchDelta)
+{
+    OrbitYaw=FMath::UnwindDegrees(OrbitYaw+YawDelta);
+    OrbitPitch=FMath::Clamp(OrbitPitch+PitchDelta,18.,80.);
 }
 
 const FToken* STabletopMap::PickToken(const FGeometry& Geometry,FVector2D Local,FIntPoint Cell) const
 {
-    const FToken* Piece=Model->TokenAt(Cell);
+    const FToken* Piece=IsSpatialMap()?Model->TokenAtSpatial(FIntVector(Cell.X,Cell.Y,FocusLevel())):Model->TokenAt(Cell);
     if(Piece) return Piece;
 
     const auto Projection=BoardProjection(Geometry);
@@ -73,8 +93,9 @@ const FToken* STabletopMap::PickToken(const FGeometry& Geometry,FVector2D Local,
     for(const FToken& Token:Model->Tokens)
     {
         if(!Model->IsVisible(Token)) continue;
-        const FVector2D Offset=(Local-Projection.ToScreen(Model->Map().Center(Token.Cell)))/Scale;
-        if(FMath::Abs(Offset.X)>.33 || Offset.Y>=0. || Offset.Y<-1.25) continue;
+        if(IsSpatialMap() && bCutAbove && Token.Level>FocusLevel()) continue;
+        const FVector2D Offset=(Local-Projection.ToScreenAtLevel(Model->Map().Center(Token.Cell),Token.Level))/Scale;
+        if(FMath::Abs(Offset.X)>.39 || Offset.Y>.20 || Offset.Y<-1.40) continue;
         const float DefaultHeight=Token.Kind==ETokenKind::Prop?.42f:1.28f;
         float Height=DefaultHeight;
         if(const auto Mesh=Model->ResolveMiniature(Token.MiniatureId))
@@ -82,7 +103,7 @@ const FToken* STabletopMap::PickToken(const FGeometry& Geometry,FVector2D Local,
             Height=0.f;
             for(const FVector3f Vertex:Mesh->Vertices) Height=FMath::Max(Height,Vertex.Z);
         }
-        if(Offset.Y<-(Height*FTabletopMeshProjection::HeightScale+.12)) continue;
+        if(Offset.Y<-(Height*Projection.VerticalLift()+.12)) continue;
         const double Distance=FMath::Abs(Offset.X)+FMath::Abs(Offset.Y)*.38;
         if(Distance<Closest)
         {
@@ -96,7 +117,7 @@ namespace
 {
 bool IsRectangleTool(ETool Tool)
 {
-    return Tool == ETool::WallRectangle || Tool == ETool::EraseRectangle || Tool == ETool::TerrainRectangle;
+    return Tool == ETool::WallRectangle || Tool == ETool::EraseRectangle || Tool == ETool::TerrainRectangle || Tool == ETool::SpatialRectangle;
 }
 
 bool IsWallTool(ETool Tool)
@@ -105,7 +126,8 @@ bool IsWallTool(ETool Tool)
 }
 
 bool IsTerrainTool(ETool Tool) { return Tool == ETool::Terrain || Tool == ETool::TerrainRectangle; }
-bool IsLayoutTool(ETool Tool) { return IsWallTool(Tool) || IsTerrainTool(Tool); }
+bool IsSpatialTool(ETool Tool) { return Tool == ETool::Spatial || Tool == ETool::SpatialRectangle; }
+bool IsLayoutTool(ETool Tool) { return IsWallTool(Tool) || IsTerrainTool(Tool) || IsSpatialTool(Tool); }
 
 bool IsAddingWalls(ETool Tool)
 {
@@ -116,13 +138,24 @@ bool IsAddingWalls(ETool Tool)
 void STabletopMap::ApplyTool(FIntPoint Cell)
 {
     if (!Model->IsInside(Cell)) return;
+    const int32 Level=FocusLevel();
+    if(Level>0 && (Model->Tool==ETool::Light || Model->Tool==ETool::EraseLight))
+    {
+        Model->Status=TEXT("Choose ground level to edit lights.");
+        return;
+    }
+    auto Place=[this,Cell,Level](ETokenKind Kind)
+    {
+        if(IsSpatialMap()) Model->PlaceSpatial(Kind,FIntVector(Cell.X,Cell.Y,Level));
+        else Model->Place(Kind,Cell);
+    };
     switch (Model->Tool)
     {
     case ETool::Light: Model->PlaceLight(Cell, LightRange); break;
     case ETool::EraseLight: Model->PlaceLight(Cell, LightRange, true); break;
-    case ETool::Hero: Model->Place(ETokenKind::Hero, Cell); break;
-    case ETool::NPC: Model->Place(ETokenKind::NPC, Cell); break;
-    case ETool::Prop: Model->Place(ETokenKind::Prop, Cell); break;
+    case ETool::Hero: Place(ETokenKind::Hero); break;
+    case ETool::NPC: Place(ETokenKind::NPC); break;
+    case ETool::Prop: Place(ETokenKind::Prop); break;
     default: break;
     }
 }
@@ -133,12 +166,19 @@ bool STabletopMap::HasActiveLayoutGesture() const
         && LayoutGestureTool == Model->Tool && Model->CanEditMap();
 }
 
+bool STabletopMap::IsSpatialGesture() const
+{
+    return IsSpatialMap() && (IsSpatialTool(LayoutGestureTool) || LayoutLevel>0);
+}
+
 void STabletopMap::UpdateLayoutPreview(FIntPoint Cell)
 {
     if (!HasActiveLayoutGesture()) return;
 
     const bool bAdd = IsAddingWalls(LayoutGestureTool);
     const bool bTerrain = IsTerrainTool(LayoutGestureTool);
+    const bool bSpatial=IsSpatialGesture();
+    auto Position=[this](FIntPoint P){return FIntVector(P.X,P.Y,LayoutLevel);};
     if (IsRectangleTool(LayoutGestureTool))
     {
         const FMapData& Board = Model->Map();
@@ -147,14 +187,17 @@ void STabletopMap::UpdateLayoutPreview(FIntPoint Cell)
         if (Cell != LastBrush)
         {
             LayoutPreview.Reset();
-            if (bTerrain) Model->CollectTerrainRectangle(BrushAnchor, Cell, LayoutTerrainBrush, LayoutPreview);
+            SpatialPreview.Reset();
+            if(bSpatial) Model->CollectSpatialRectangle(Position(BrushAnchor),Position(Cell),SpatialPreview);
+            else if (bTerrain) Model->CollectTerrainRectangle(BrushAnchor, Cell, LayoutTerrainBrush, LayoutPreview);
             else Model->CollectWallRectangle(BrushAnchor, Cell, bAdd, LayoutPreview);
         }
     }
     else if (Cell != LastBrush && Model->IsInside(Cell))
     {
         const FIntPoint Start = Model->IsInside(LastBrush) ? LastBrush : Cell;
-        if (bTerrain) Model->CollectTerrainStroke(Start, Cell, LayoutTerrainBrush, LayoutPreview);
+        if(bSpatial) Model->CollectSpatialStroke(Position(Start),Position(Cell),SpatialPreview);
+        else if (bTerrain) Model->CollectTerrainStroke(Start, Cell, LayoutTerrainBrush, LayoutPreview);
         else Model->CollectWallStroke(Start, Cell, bAdd, LayoutPreview);
     }
     LastBrush = Cell;
@@ -163,11 +206,13 @@ void STabletopMap::UpdateLayoutPreview(FIntPoint Cell)
 void STabletopMap::ClearPointerGesture()
 {
     CaptureButton = FKey();
+    bOrbiting = false;
     DragId = INDEX_NONE;
     LastBrush = {-1, -1};
     LayoutGestureMapId = INDEX_NONE;
     LayoutGestureTool = ETool::Select;
     LayoutPreview.Reset();
+    SpatialPreview.Reset();
 }
 
 void STabletopMap::ResetView()
@@ -175,10 +220,14 @@ void STabletopMap::ResetView()
     Zoom = 1.f;
     Pan = FVector2D::ZeroVector;
     Hover = {-1, -1};
+    SpatialLevel = 0;
+    bCutAbove = false;
+    OrbitYaw = 25.;
+    OrbitPitch = 46.;
     ClearPointerGesture();
 }
 
-void STabletopMap::RequestTokenMove(int32 Id, FIntPoint Destination)
+void STabletopMap::RequestTokenMove(int32 Id, FIntVector Destination)
 {
     const FToken* Token = Model->Find(Id);
     if (!Token) return;
@@ -186,12 +235,14 @@ void STabletopMap::RequestTokenMove(int32 Id, FIntPoint Destination)
     if (Model->CanControl(*Token))
     {
         if (MoveRequested.IsBound()) MoveRequested.Execute(Id, Destination);
-        else Model->Move(Id, Destination);
+        else if(IsSpatialMap()) Model->MoveSpatial(Id,Destination);
+        else Model->Move(Id,{Destination.X,Destination.Y});
     }
     else if (Model->CanRequestForcedMove(*Token))
     {
         if (ForcedMoveRequested.IsBound()) ForcedMoveRequested.Execute(Id, Destination);
-        else Model->RequestForcedMove(Id, Destination);
+        else if(IsSpatialMap()) Model->RequestForcedMoveSpatial(Id,Destination);
+        else Model->RequestForcedMove(Id,{Destination.X,Destination.Y});
     }
 }
 FReply STabletopMap::OnMouseButtonDown(const FGeometry& G, const FPointerEvent& E)
@@ -203,6 +254,7 @@ FReply STabletopMap::OnMouseButtonDown(const FGeometry& G, const FPointerEvent& 
         return FReply::Unhandled();
 
     CaptureButton = Button;
+    bOrbiting=IsSpatialMap() && E.IsAltDown() && Button==EKeys::RightMouseButton;
     LastPointer = PressPointer = G.AbsoluteToLocal(E.GetScreenSpacePosition());
     Hover = CellAt(G, LastPointer);
     if (Button != EKeys::LeftMouseButton) return FReply::Handled().CaptureMouse(SharedThis(this)).SetUserFocus(SharedThis(this));
@@ -214,7 +266,9 @@ FReply STabletopMap::OnMouseButtonDown(const FGeometry& G, const FPointerEvent& 
             BrushAnchor = Hover;
             LayoutGestureTool = Model->Tool;
             LayoutGestureMapId = Model->ActiveMapId;
+            LayoutLevel=FocusLevel();
             LayoutTerrainBrush = TerrainBrush;
+            LayoutSpatialBrush=IsWallTool(Model->Tool)?(IsAddingWalls(Model->Tool)?ESpatialTile::Wall:ESpatialTile::Empty):SpatialBrush;
             UpdateLayoutPreview(Hover);
         }
         else ApplyTool(Hover);
@@ -223,11 +277,12 @@ FReply STabletopMap::OnMouseButtonDown(const FGeometry& G, const FPointerEvent& 
     {
         const int32 Id = T->Id;
         DragId = (Model->CanControl(*T) || Model->CanRequestForcedMove(*T)) ? Id : INDEX_NONE;
+        DragLevel=T->Level;
         Model->Select(Id);
     }
     else if (const FToken* SelectedToken = Model->Selected())
     {
-        RequestTokenMove(SelectedToken->Id, Hover);
+        RequestTokenMove(SelectedToken->Id,FIntVector(Hover.X,Hover.Y,FocusLevel()));
     }
     Changed.ExecuteIfBound();
     return FReply::Handled().CaptureMouse(SharedThis(this)).SetUserFocus(SharedThis(this));
@@ -235,9 +290,10 @@ FReply STabletopMap::OnMouseButtonDown(const FGeometry& G, const FPointerEvent& 
 FReply STabletopMap::OnMouseMove(const FGeometry& G, const FPointerEvent& E)
 {
     const FVector2D P = G.AbsoluteToLocal(E.GetScreenSpacePosition());
-    if (CaptureButton == EKeys::RightMouseButton || CaptureButton == EKeys::MiddleMouseButton) Pan += P - LastPointer;
+    if(bOrbiting) OrbitBy((P.X-LastPointer.X)*.5,(P.Y-LastPointer.Y)*.4);
+    else if (CaptureButton == EKeys::RightMouseButton || CaptureButton == EKeys::MiddleMouseButton) Pan += P - LastPointer;
     LastPointer = P;
-    Hover = CellAt(G, P);
+    Hover = CellAtLevel(G,P,DragId!=INDEX_NONE?DragLevel:FocusLevel());
     UpdateLayoutPreview(Hover);
     return FReply::Handled();
 }
@@ -250,12 +306,18 @@ FReply STabletopMap::OnMouseButtonUp(const FGeometry& G, const FPointerEvent& E)
     if (HasActiveLayoutGesture())
     {
         UpdateLayoutPreview(CellAt(G, P));
-        if (IsTerrainTool(LayoutGestureTool)) Model->PaintTerrain(LayoutPreview, LayoutTerrainBrush);
+        if(IsSpatialGesture())
+        {
+            if(IsTerrainTool(LayoutGestureTool)) Model->PaintSpatialTerrain(SpatialPreview,LayoutTerrainBrush);
+            else Model->PaintSpatial(SpatialPreview,LayoutSpatialBrush);
+        }
+        else if (IsTerrainTool(LayoutGestureTool)) Model->PaintTerrain(LayoutPreview, LayoutTerrainBrush);
         else Model->PaintWalls(LayoutPreview, IsAddingWalls(LayoutGestureTool));
     }
     else if (DragId != INDEX_NONE && (P - PressPointer).Size() > 4)
     {
-        RequestTokenMove(DragId, CellAt(G, P));
+        const FIntPoint Cell=CellAtLevel(G,P,DragLevel);
+        RequestTokenMove(DragId,FIntVector(Cell.X,Cell.Y,DragLevel));
     }
     ClearPointerGesture();
     Changed.ExecuteIfBound();
@@ -278,6 +340,8 @@ FReply STabletopMap::OnMouseWheel(const FGeometry& G, const FPointerEvent& E)
 FReply STabletopMap::OnKeyDown(const FGeometry&, const FKeyEvent& E)
 {
     if (E.GetKey() == EKeys::Home) ResetView();
+    else if(IsSpatialMap() && !E.IsAltDown() && (E.GetKey()==EKeys::PageUp || E.GetKey()==EKeys::PageDown))
+        SetFocusLevel(FocusLevel()+(E.GetKey()==EKeys::PageUp?1:-1));
     else if (E.GetKey() == EKeys::Escape)
     {
         Model->Tool = ETool::Select;

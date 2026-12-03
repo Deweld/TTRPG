@@ -2,15 +2,15 @@
 #include "CoreMinimal.h"
 #include "TabletopScript.h"
 #include "TabletopMiniature.h"
-#include "TabletopTerrain.h"
+#include "TabletopSpatial.h"
 
 namespace TTRPG::Tabletop
 {
 enum class ERole : uint8 { DM, Player };
-enum class ETool : uint8 { Select, Hero, NPC, Prop, Wall, Erase, Light, EraseLight, WallRectangle, EraseRectangle, Terrain, TerrainRectangle };
+enum class ETool : uint8 { Select, Hero, NPC, Prop, Wall, Erase, Light, EraseLight, WallRectangle, EraseRectangle, Terrain, TerrainRectangle, Spatial, SpatialRectangle };
 enum class ETokenKind : uint8 { Hero, NPC, Prop };
 enum class EGrid : uint8 { Square, Hex };
-enum class EMapPresentation : uint8 { Tactical, Diorama };
+enum class EMapPresentation : uint8 { Tactical, Diorama, Spatial };
 enum class EWorkspace : uint8 { MapEditor, Gameplay, TokenEdit, Script };
 struct TTRPGTABLETOP_API FCharacterSheet
 {
@@ -57,11 +57,18 @@ struct TTRPGTABLETOP_API FToken
     TArray<FStatusBar> Bars = {FStatusBar()};
     float Initiative = 0;
     FGuid MiniatureId;
+    int32 Level = 0;
+    ETokenTravel Travel = ETokenTravel::Grounded;
+
+    FIntVector Space() const { return {Cell.X, Cell.Y, Level}; }
 };
 struct TTRPGTABLETOP_API FMapLight { FIntPoint Cell; float Range = 30; };
 struct TTRPGTABLETOP_API FMapLink { FString Name; FString Url; bool bPlayerVisible = false; };
 struct TTRPGTABLETOP_API FMapData
 {
+    static constexpr int32 MaxLevel = 11;
+    static constexpr int32 MaxSpatialTiles = 8192;
+
     int32 Id = 1;
     FString Name = TEXT("The Watchtower");
     int32 Width = 24;
@@ -77,6 +84,7 @@ struct TTRPGTABLETOP_API FMapData
     TSet<FIntPoint> Walls;
     TArray<FMapLight> Lights;
     TMap<FIntPoint, FTerrainCell> Terrain;
+    TMap<FIntVector, FSpatialCell> SpatialCells;
     bool bVision = false;
     bool bDarkness = false;
     bool bLimitMovement = false;
@@ -87,6 +95,9 @@ struct TTRPGTABLETOP_API FMapData
     int32 Round = 1;
     TArray<FMapLink> Links;
     bool Contains(FIntPoint C) const;
+    bool ContainsSpace(FIntVector Position) const;
+    bool HasFloor(FIntVector Position) const;
+    bool HasSpaceWall(FIntVector Position) const;
     FVector2D Extent() const;
     FVector2D Center(FIntPoint C) const;
     FIntPoint CellFromPoint(FVector2D P) const;
@@ -107,6 +118,9 @@ struct TTRPGTABLETOP_API FForcedMove
     FIntPoint Destination;
     uint64 TurnGeneration = 0;
     EMoveProposalState State = EMoveProposalState::Pending;
+    int32 ActorLevel = 0;
+    int32 TargetLevel = 0;
+    int32 DestinationLevel = 0;
 };
 
 // Board rules are shared by local preview and host-authoritative play.
@@ -143,12 +157,17 @@ public:
     void Log(const FString& Message);
     bool IsInside(FIntPoint Cell) const;
     bool IsCellVisible(FIntPoint Cell) const;
+    bool IsSpaceVisible(FIntVector Position) const;
     bool HasSight(const FMapData& Board, FIntPoint From, FIntPoint To) const;
+    bool HasSpaceSight(const FMapData& Board, FIntVector From, FIntVector To) const;
     bool IsLit(const FMapData& Board, FIntPoint Cell) const;
+    bool IsSpaceLit(FIntVector Position) const;
     bool IsVisible(const FToken& Token) const;
     bool CanControl(const FToken& Token) const;
     const FToken* TokenAt(FIntPoint Cell, bool bVisibleOnly = true) const;
+    const FToken* TokenAtSpatial(FIntVector Position, bool bVisibleOnly = true) const;
     bool IsAvailable(FIntPoint Cell, int32 IgnoreId = INDEX_NONE) const;
+    bool IsAvailableSpatial(FIntVector Position, int32 IgnoreId = INDEX_NONE) const;
     void SetRole(ERole NewRole);
     void SetPlayer(int32 PlayerId);
     bool EnterSession(ERole Entry, int32 PlayerId = 1);
@@ -158,6 +177,7 @@ public:
     bool SetWorkspace(EWorkspace Value);
     bool CanEditMap() const;
     bool SetMapEditingLocked(bool bLocked);
+    bool SetMapPresentation(EMapPresentation Presentation);
     bool SwitchMap(int32 Id);
     int32 AddMap(const FString& Name, int32 Width, int32 Height, EGrid Grid);
     int32 AddTerrainStarter(ETerrainStarter Starter);
@@ -172,16 +192,25 @@ public:
     bool AssignPlayer(int32 PlayerId, int32 MapId);
     void Select(int32 Id);
     bool Move(int32 Id, FIntPoint Cell);
+    bool MoveSpatial(int32 Id, FIntVector Position);
+    bool SetTokenTravel(int32 TokenId, ETokenTravel Travel);
     bool CanRequestForcedMove(const FToken& Target) const;
     int32 RequestForcedMove(int32 TargetId, FIntPoint Cell);
+    int32 RequestForcedMoveSpatial(int32 TargetId, FIntVector Position);
     bool ResolveForcedMove(int32 ProposalId, bool bApprove);
     float PathDistance(const FToken& Token, FIntPoint Cell) const;
+    float SpatialPathDistance(const FToken& Token, FIntVector Position) const;
     float RemainingMovement(const FToken& Token) const;
     int32 ActiveTurnId() const;
     void ToggleCombat();
     void NextTurn();
     void ResetMovement();
     bool Place(ETokenKind Kind, FIntPoint Cell);
+    bool PlaceSpatial(ETokenKind Kind, FIntVector Position);
+    bool CollectSpatialStroke(FIntVector From, FIntVector To, TSet<FIntVector>& Cells) const;
+    void CollectSpatialRectangle(FIntVector From, FIntVector To, TSet<FIntVector>& Cells) const;
+    bool PaintSpatial(const TSet<FIntVector>& Cells, ESpatialTile Tile);
+    bool PaintSpatialTerrain(const TSet<FIntVector>& Cells, const FTerrainBrush& Brush);
     bool PaintWall(FIntPoint Cell, bool bAdd);
     bool PaintStroke(FIntPoint From, FIntPoint To, bool bAdd);
     bool CollectWallStroke(FIntPoint From, FIntPoint To, bool bAdd, TSet<FIntPoint>& Cells) const;
@@ -224,6 +253,7 @@ private:
     bool bSessionMiniaturesOnly = false;
     TMap<FGuid, TSharedPtr<const FTabletopMiniature>> SessionMiniatures;
     TOptional<TSet<FIntPoint>> SessionVisibleCells;
+    TOptional<TSet<FIntVector>> SessionVisibleSpaces;
     enum class ELayoutCellKind : uint8 { Empty, Wall, Light };
     struct FLayoutCellState
     {
@@ -239,7 +269,17 @@ private:
         FLayoutCellState Before;
         FLayoutCellState After;
     };
-    using FLayoutEdit = TArray<FLayoutCellChange>;
+    struct FSpatialCellChange
+    {
+        FIntVector Position;
+        FSpatialCell Before;
+        FSpatialCell After;
+    };
+    struct FLayoutEdit
+    {
+        TArray<FLayoutCellChange> Ground;
+        TArray<FSpatialCellChange> Spatial;
+    };
     struct FLayoutHistory
     {
         TArray<FLayoutEdit> Undo;
@@ -251,7 +291,9 @@ private:
     void VisitLayoutRectangle(FIntPoint From, FIntPoint To, TFunctionRef<void(FIntPoint)> Visit) const;
     bool CanSetWall(FIntPoint Cell, bool bAdd) const;
     bool ApplyLayoutEdit(const FLayoutEdit& Edit, bool bUndo);
-    bool CommitLayoutEdit(FLayoutEdit Edit);
+    bool CommitLayoutEdit(TArray<FLayoutCellChange> Edit);
+    bool CommitSpatialEdit(TArray<FSpatialCellChange> Edit);
+    bool StoreLayoutEdit(FLayoutEdit Edit);
     bool StepLayoutHistory(bool bUndo);
     bool bEnteredSession = false;
     ERole EntryRole = ERole::DM;
@@ -272,6 +314,13 @@ private:
     mutable uint64 LightRevision = MAX_uint64;
     mutable int32 LightMap = INDEX_NONE;
     mutable TMap<FIntPoint, bool> LitCells;
+    mutable uint64 SpatialVisionRevision = MAX_uint64;
+    mutable int32 SpatialVisionMap = INDEX_NONE;
+    mutable int32 SpatialVisionPlayer = INDEX_NONE;
+    mutable TMap<FIntVector, bool> SpaceVisibility;
+    mutable TMap<FIntVector, bool> SpaceLighting;
+    mutable TArray<int32> SpatialViewers;
+    void RefreshSpatialCache() const;
     void RefreshVision() const;
 };
 }

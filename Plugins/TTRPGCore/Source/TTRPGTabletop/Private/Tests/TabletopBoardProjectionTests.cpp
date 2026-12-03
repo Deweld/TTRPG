@@ -81,4 +81,31 @@ bool FTabletopBoardProjectionZoomTest::RunTest(const FString&)
     }
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTabletopSpatialProjectionTest,"TTRPG.Tabletop.Presentation.OrbitAndLevelPicking",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTabletopSpatialProjectionTest::RunTest(const FString&)
+{
+    FMapData Map;
+    Map.Presentation=EMapPresentation::Spatial;
+    const FVector2D View(1000,600),Pan(41,-32);
+    for(EGrid Grid:{EGrid::Square,EGrid::Hex})
+    {
+        Map.Grid=Grid;
+        const FIntPoint Cell(5,6);
+        const FVector2D Anchor=Map.Center(Cell);
+        for(double Yaw:{0.,110.,-85.})
+        {
+            const FTabletopBoardProjection Projection(Map,View,Pan,1.f,Yaw,55.,4);
+            const FVector2D Ground=Projection.ToScreenAtLevel(Anchor,0.);
+            const FVector2D Upper=Projection.ToScreenAtLevel(Anchor,4.);
+            TestTrue(TEXT("Altitude lifts a cell in the orbit view"),Ground.X==Upper.X && Ground.Y>Upper.Y);
+            TestEqual(TEXT("A hit on the selected plane keeps its actual cell"),Map.CellFromPoint(Projection.FromScreenAtLevel(Upper,4.)),Cell);
+            TestTrue(TEXT("Higher surfaces can occlude lower ones"),Projection.Depth(Anchor,4.)>Projection.Depth(Anchor,0.));
+            const FTabletopBoardProjection Zoomed(Map,View,Pan+Projection.ZoomPanDelta(Upper,1.6f),1.6f,Yaw,55.,4);
+            TestTrue(TEXT("Cursor zoom anchors the active elevation"),Zoomed.ToScreenAtLevel(Anchor,4.).Equals(Upper,.001));
+        }
+    }
+    return true;
+}
 #endif

@@ -20,6 +20,8 @@ bool FTabletopSessionAuthorityTest::RunTest(const FString&)
     const FPlayerCommand Move{EPlayerCommand::Move, 1, 0, {6, 13}, {}};
     TestFalse(TEXT("Unknown transport identity cannot issue commands"), Session.ApplyPlayerCommand(3, 1, Move));
     TestFalse(TEXT("Player 2 cannot move Player 1's token"), Session.ApplyPlayerCommand(2, 1, Move));
+    TestFalse(TEXT("A flat map rejects movement with an explicit level"),
+        Session.ApplyPlayerCommand(1, 1, {EPlayerCommand::Move, 1, 0, {6, 13}, {}, 0}));
     TestTrue(TEXT("Player moves an owned token on their assigned map"), Session.ApplyPlayerCommand(1, 1, Move));
     TestEqual(TEXT("Host state records accepted location"), Host.Find(1)->Cell, FIntPoint(6, 13));
     TestEqual(TEXT("Host keeps browsing map"), Host.ActiveMapId, 2);
@@ -109,7 +111,7 @@ bool FTabletopSessionPrivacyTest::RunTest(const FString&)
     TestTrue(TEXT("Macro name is present without source"), Decoded.Macros.Num() == 1 && Decoded.Macros[0].Name == Shared.Name && Decoded.Macros[0].Source.IsEmpty());
     if (Bytes.IsEmpty()) return false;
     const uint8 WireVersion = Bytes[0];
-    Bytes[0] = 2;
+    Bytes[0] = 3;
     TestFalse(TEXT("Older snapshots need a matching build"), FTabletopSession::DecodeSnapshot(Bytes, Decoded));
     Bytes[0] = WireVersion;
     Bytes.Pop();
@@ -219,6 +221,111 @@ bool FTabletopSessionMiniatureWireTest::RunTest(const FString&)
     Snapshot.Tokens[0].MiniatureId.Invalidate();
     TestTrue(TEXT("Applying the next projection removes hidden geometry from guest state"),
         FTabletopSession::ApplySnapshot(Guest, MoveTemp(Snapshot)) && !Guest.ResolveMiniature(Id));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTabletopSessionSpatialTest, "TTRPG.Tabletop.Session.SpatialFlightAndVisibility",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FTabletopSessionSpatialTest::RunTest(const FString&)
+{
+    FBoardModel Host;
+    Host.EnterSession(ERole::DM);
+    Host.SetWorkspace(EWorkspace::MapEditor);
+    const int32 MapId = Host.AddMap(TEXT("Floating courtyard"), 12, 12, EGrid::Square);
+    if (!TestTrue(TEXT("Host creates a spatial map for the participants"), MapId != INDEX_NONE
+        && Host.SetMapPresentation(EMapPresentation::Spatial) && Host.AssignPlayer(1, MapId) && Host.AssignPlayer(2, MapId))) return false;
+    if (!TestTrue(TEXT("Host prepares one flyer and one grounded token"),
+        Host.MoveSpatial(1, {3, 3, 0}) && Host.MoveSpatial(2, {9, 9, 0}) && Host.SetTokenTravel(1, ETokenTravel::Flying))) return false;
+
+    FTabletopSession Session(Host);
+    const FPlayerCommand Rise{EPlayerCommand::Move, 1, 0, {3, 3}, {}, 2};
+    TestFalse(TEXT("Another participant cannot fly the owner's token"), Session.ApplyPlayerCommand(2, MapId, Rise));
+    TestFalse(TEXT("Stale map identifiers cannot move a spatial token"), Session.ApplyPlayerCommand(1, 1, Rise));
+    TestFalse(TEXT("A grounded guest cannot rise into unsupported air"),
+        Session.ApplyPlayerCommand(2, MapId, {EPlayerCommand::Move, 2, 0, {9, 9}, {}, 1}));
+    TestFalse(TEXT("An out-of-range elevation request is denied"),
+        Session.ApplyPlayerCommand(1, MapId, {EPlayerCommand::Move, 1, 0, {3, 3}, {}, FMapData::MaxLevel + 1}));
+    TestTrue(TEXT("Guest rises to an explicitly selected level"), Session.ApplyPlayerCommand(1, MapId, Rise));
+    TestEqual(TEXT("Host updates the requested altitude"), Host.Find(1)->Space(), FIntVector(3, 3, 2));
+
+    if (!TestTrue(TEXT("Host enables floating for the other token"), Host.SetTokenTravel(2, ETokenTravel::Floating))) return false;
+    Host.ToggleCombat();
+    const FPlayerCommand Lift{EPlayerCommand::ForcedMove, 2, 0, {9, 9}, {}, 1};
+    TestFalse(TEXT("The guest whose turn is inactive cannot propose forced movement"),
+        Session.ApplyPlayerCommand(2, MapId, {EPlayerCommand::ForcedMove, 1, 0, {3, 3}, {}, 3}));
+    if (!TestTrue(TEXT("The active guest can propose a forced change in altitude"),
+        Session.ApplyPlayerCommand(1, MapId, Lift) && Host.ForcedMoves.Num() == 1)) return false;
+    const FForcedMove& Proposal = Host.ForcedMoves[0];
+    TestTrue(TEXT("The proposal preserves actor, target, and requested altitudes"),
+        Proposal.ActorLevel == 2 && Proposal.TargetLevel == 0 && Proposal.DestinationLevel == 1);
+    TestEqual(TEXT("A pending proposal leaves the target on the ground"), Host.Find(2)->Level, 0);
+    TestTrue(TEXT("The DM can approve the request"), Host.ResolveForcedMove(Proposal.Id, true));
+    TestEqual(TEXT("The target moves to the approved level"), Host.Find(2)->Space(), FIntVector(9, 9, 1));
+    Host.ToggleCombat();
+
+    const FIntVector VisibleFloor(4, 3, 2);
+    const FIntVector HiddenFloor(11, 11, 10);
+    Host.Map().SpatialCells.Add(VisibleFloor, {ESpatialTile::Floor, {}});
+    Host.Map().SpatialCells.Add(HiddenFloor, {ESpatialTile::Floor, {}});
+    Host.Tokens[0].VisionRange = 10.f;
+    Host.Map().bVision = true;
+    Host.Touch();
+    FTabletopPlayerSnapshot Snapshot;
+    if (!TestTrue(TEXT("Host can project a spatial map"), Session.BuildSnapshot(1, Snapshot))) return false;
+    TestTrue(TEXT("Guest receives only observed elevated layout"), Snapshot.Map.SpatialCells.Contains(VisibleFloor)
+        && !Snapshot.Map.SpatialCells.Contains(HiddenFloor));
+    TestTrue(TEXT("An unseen participant is absent"), Snapshot.Tokens.Num() == 1 && Snapshot.Tokens[0].Id == 1);
+
+    TArray<uint8> Bytes;
+    if (!TestTrue(TEXT("Spatial snapshot encodes"), FTabletopSession::EncodeSnapshot(Snapshot, Bytes))) return false;
+    FTabletopPlayerSnapshot Decoded;
+    if (!TestTrue(TEXT("Spatial snapshot decodes"), FTabletopSession::DecodeSnapshot(Bytes, Decoded))) return false;
+    FBoardModel Guest;
+    if (!TestTrue(TEXT("Guest applies the spatial projection"), FTabletopSession::ApplySnapshot(Guest, MoveTemp(Decoded)))) return false;
+    const FToken* Flyer = Guest.Find(1);
+    TestTrue(TEXT("Guest retains token elevation and travel mode"),
+        Flyer && Flyer->Space() == FIntVector(3, 3, 2) && Flyer->Travel == ETokenTravel::Flying);
+    TestTrue(TEXT("Guest respects the host's per-level visibility"),
+        Guest.IsSpaceVisible(VisibleFloor) && !Guest.IsSpaceVisible(HiddenFloor));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTabletopSessionSpatialWireValidationTest, "TTRPG.Tabletop.Session.SpatialWireValidation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FTabletopSessionSpatialWireValidationTest::RunTest(const FString&)
+{
+    FTabletopPlayerSnapshot Snapshot;
+    Snapshot.Map.Presentation = EMapPresentation::Spatial;
+    Snapshot.Map.bVision = true;
+    const FIntVector GroundStair(1, 2, 0), UpperLanding(1, 2, 1), FloatingToken(2, 2, 1);
+    Snapshot.VisibleCells.Add({1, 2});
+    Snapshot.VisibleUpperSpaces = {UpperLanding, FloatingToken};
+    Snapshot.Map.SpatialCells.Add(GroundStair, {ESpatialTile::Stairs, {}});
+    Snapshot.Map.SpatialCells.Add(UpperLanding, {ESpatialTile::Floor, {}});
+    FToken& Token = Snapshot.Tokens.AddDefaulted_GetRef();
+    Token.Id = 1;
+    Token.Cell = {FloatingToken.X, FloatingToken.Y};
+    Token.Level = FloatingToken.Z;
+    Token.Travel = ETokenTravel::Floating;
+    TArray<uint8> Bytes;
+    TestTrue(TEXT("Floating token and visible staircase have a canonical representation"),
+        FTabletopSession::EncodeSnapshot(Snapshot, Bytes));
+
+    Swap(Snapshot.VisibleUpperSpaces[0], Snapshot.VisibleUpperSpaces[1]);
+    TArray<uint8> Reordered;
+    TestTrue(TEXT("Upper visibility packs into a deterministic mask"),
+        FTabletopSession::EncodeSnapshot(Snapshot, Reordered) && Reordered == Bytes);
+    Snapshot.VisibleUpperSpaces.Add(FloatingToken);
+    TestFalse(TEXT("Duplicate visibility coordinates are rejected"), FTabletopSession::EncodeSnapshot(Snapshot, Reordered));
+    Snapshot.VisibleUpperSpaces.Pop();
+    Snapshot.Map.SpatialCells.Add({11, 11, 8}, {ESpatialTile::Floor, {}});
+    TestFalse(TEXT("Unobserved spatial layout cannot be transmitted"), FTabletopSession::EncodeSnapshot(Snapshot, Reordered));
+    Snapshot.Map.SpatialCells.Remove({11, 11, 8});
+    Token.Travel = ETokenTravel::Grounded;
+    TestFalse(TEXT("Grounded tokens require a supporting tile at their altitude"), FTabletopSession::EncodeSnapshot(Snapshot, Reordered));
+    Token.Travel = ETokenTravel::Floating;
+    Token.Level = -256;
+    TestFalse(TEXT("Out-of-range altitudes are rejected before integer packing"), FTabletopSession::EncodeSnapshot(Snapshot, Reordered));
     return true;
 }
 #endif

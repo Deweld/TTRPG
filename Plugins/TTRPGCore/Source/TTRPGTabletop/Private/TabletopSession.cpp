@@ -44,9 +44,23 @@ bool FTabletopSession::ApplyPlayerCommand(int32 AuthenticatedPlayerId, int32 Exp
     if (!Player || Player->MapId != ExpectedMapId) return false;
 
     const FScopedGuestView Guest(Board, *Player, Command.TokenId);
+    const bool bSpatialDestination = Command.Level != INDEX_NONE;
+    if (bSpatialDestination
+        && ((Command.Kind != EPlayerCommand::Move && Command.Kind != EPlayerCommand::ForcedMove)
+            || Board.Map().Presentation != EMapPresentation::Spatial
+            || !Board.Map().ContainsSpace({Command.Cell.X, Command.Cell.Y, Command.Level})))
+    {
+        return false;
+    }
+    const FIntVector Destination(Command.Cell.X, Command.Cell.Y, Command.Level);
     const FToken* Token = Board.Selected();
     if (Command.Kind == EPlayerCommand::ForcedMove)
-        return Token && Board.RequestForcedMove(Command.TokenId, Command.Cell) != INDEX_NONE;
+    {
+        if (!Token) return false;
+        const int32 Proposal = bSpatialDestination ? Board.RequestForcedMoveSpatial(Command.TokenId, Destination)
+            : Board.RequestForcedMove(Command.TokenId, Command.Cell);
+        return Proposal != INDEX_NONE;
+    }
     if (Command.Kind == EPlayerCommand::Macro)
     {
         // A map-scoped macro can run without a selection. Explicit selections
@@ -61,7 +75,7 @@ bool FTabletopSession::ApplyPlayerCommand(int32 AuthenticatedPlayerId, int32 Exp
     switch (Command.Kind)
     {
     case EPlayerCommand::Move:
-        return Board.Move(Command.TokenId, Command.Cell);
+        return bSpatialDestination ? Board.MoveSpatial(Command.TokenId, Destination) : Board.Move(Command.TokenId, Command.Cell);
     case EPlayerCommand::Roll:
     {
         const int32 Result = Board.RollDice(Command.Value);
@@ -166,6 +180,26 @@ bool FTabletopSession::BuildSnapshot(int32 AuthenticatedPlayerId, FTabletopPlaye
     }
     for (const FMapLight& Light : Source.Lights)
         if (Board.IsCellVisible(Light.Cell)) Map.Lights.Add(Light);
+    if (Map.Presentation == EMapPresentation::Spatial)
+    {
+        for (const auto& Entry : Source.SpatialCells)
+            if (Board.IsSpaceVisible(Entry.Key)) Map.SpatialCells.Add(Entry.Key, Entry.Value);
+
+        if (Map.bVision)
+        {
+            for (int32 Level = 1; Level <= FMapData::MaxLevel; ++Level)
+            {
+                for (int32 Y = 0; Y < Map.Height; ++Y)
+                {
+                    for (int32 X = 0; X < Map.Width; ++X)
+                    {
+                        const FIntVector Space(X, Y, Level);
+                        if (Board.IsSpaceVisible(Space)) Snapshot.VisibleUpperSpaces.Add(Space);
+                    }
+                }
+            }
+        }
+    }
     for (const FMapLink& Link : Source.Links)
         if (Link.bPlayerVisible) Map.Links.Add(Link);
 
@@ -180,6 +214,11 @@ bool FTabletopSession::BuildSnapshot(int32 AuthenticatedPlayerId, FTabletopPlaye
         Visible.MapId = Token.MapId;
         Visible.Name = Token.Name;
         Visible.Cell = Token.Cell;
+        if (Map.Presentation == EMapPresentation::Spatial)
+        {
+            Visible.Level = Token.Level;
+            Visible.Travel = Token.Travel;
+        }
         Visible.Kind = Token.Kind;
         Visible.HP = Token.HP;
         Visible.Sheet.MaxHP = Token.Sheet.MaxHP;
@@ -245,8 +284,19 @@ bool FTabletopSession::ApplySnapshot(FBoardModel& GuestBoard, FTabletopPlayerSna
     {
         auto& Cells = GuestBoard.SessionVisibleCells.Emplace();
         for (FIntPoint Cell : Snapshot.VisibleCells) Cells.Add(Cell);
+        if (GuestBoard.Map().Presentation == EMapPresentation::Spatial)
+        {
+            auto& Spaces = GuestBoard.SessionVisibleSpaces.Emplace();
+            for (FIntPoint Cell : Snapshot.VisibleCells) Spaces.Add({Cell.X, Cell.Y, 0});
+            for (FIntVector Space : Snapshot.VisibleUpperSpaces) Spaces.Add(Space);
+        }
+        else GuestBoard.SessionVisibleSpaces.Reset();
     }
-    else GuestBoard.SessionVisibleCells.Reset();
+    else
+    {
+        GuestBoard.SessionVisibleCells.Reset();
+        GuestBoard.SessionVisibleSpaces.Reset();
+    }
 
     if (!GuestBoard.HasEnteredSession()) GuestBoard.EnterSession(ERole::Player, GuestBoard.Players[0].Id);
     else if (bNewMap || (GuestBoard.SelectedId != INDEX_NONE && !GuestBoard.Selected()))

@@ -67,19 +67,21 @@ TSharedRef<SWidget> STabletopView::Field(const FString& Name,TFunction<FString()
 }
 TSharedRef<SWidget> STabletopView::PresentationPicker(TFunction<EMapPresentation()> Get, TFunction<void(EMapPresentation)> Set)
 {
-    auto Choices = SNew(SHorizontalBox);
-    for (EMapPresentation Choice : {EMapPresentation::Tactical, EMapPresentation::Diorama})
+    auto Choices = SNew(SVerticalBox);
+    for (EMapPresentation Choice : {EMapPresentation::Tactical,EMapPresentation::Diorama,EMapPresentation::Spatial})
     {
-        const bool bTactical = Choice == EMapPresentation::Tactical;
-        Choices->AddSlot().FillWidth(1).Padding(2, 0)
-        [SNew(SButton).ContentPadding(FMargin(7, 8))
+        const TCHAR* Name=Choice==EMapPresentation::Spatial?TEXT("3D Space"):Choice==EMapPresentation::Diorama?TEXT("Diorama"):TEXT("Tactical");
+        const TCHAR* Hint=Choice==EMapPresentation::Spatial?TEXT("Stack floors and fly through an orbitable 3D board"):
+            Choice==EMapPresentation::Diorama?TEXT("Angled tabletop with raised stonework and torchlight"):TEXT("Top-down drafting view with a clear grid");
+        Choices->AddSlot().AutoHeight().Padding(0, 1)
+        [SNew(SButton).ContentPadding(FMargin(7, 5))
             .ButtonColorAndOpacity_Lambda([Get, Choice]() { return Get() == Choice ? FLinearColor(.42f, .27f, .11f) : Panel; })
-            .ToolTipText(FText::FromString(bTactical ? TEXT("Top-down drafting view with a clear grid") : TEXT("Angled tabletop with raised stonework and torchlight")))
+            .ToolTipText(FText::FromString(Hint))
             .OnClicked_Lambda([Set, Choice]() { Set(Choice); return FReply::Handled(); })
-            [SNew(STextBlock).Text(FText::FromString(bTactical ? TEXT("Tactical") : TEXT("Diorama"))).Font(Font(11, true)).ColorAndOpacity(Ink)]];
+            [SNew(STextBlock).Text(FText::FromString(Name)).Font(Font(10, true)).ColorAndOpacity(Ink)]];
     }
     return SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 4)[Label(TEXT("Map fidelity"))]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 4)[Label(TEXT("Map mode"))]
         + SVerticalBox::Slot().AutoHeight()[Choices];
 }
 void STabletopView::RefreshRoster()
@@ -88,10 +90,11 @@ void STabletopView::RefreshRoster()
     for(const FToken& T:Model->Tokens)
     {
         if(!Model->IsVisible(T)) continue; const int32 Id=T.Id;
+        const FString Elevation=Map->IsSpatialMap()?FString::Printf(TEXT(" / L%d"),T.Level):FString();
         Roster->AddSlot().AutoHeight().Padding(0,3)
         [SNew(SButton).ContentPadding(FMargin(8,7)).ButtonColorAndOpacity_Lambda([this,Id](){return Model->SelectedId==Id?FLinearColor(.12f,.29f,.26f):Panel;})
         .OnClicked_Lambda([this,Id](){Model->Select(Id); return FReply::Handled();})
-        [SNew(STextBlock).Text(FText::FromString(T.Name+(T.bHidden?TEXT(" [DM]"):T.OwnerId==Model->ViewingPlayerId?TEXT(" / you"):TEXT(""))))
+        [SNew(STextBlock).Text(FText::FromString(T.Name+Elevation+(T.bHidden?TEXT(" [DM]"):T.OwnerId==Model->ViewingPlayerId?TEXT(" / you"):TEXT(""))))
             .Font(Font(11)).ColorAndOpacity(T.OwnerId==Model->ViewingPlayerId?Teal:Ink)]];
     }
 }
@@ -111,7 +114,14 @@ void STabletopView::Refresh()
 }
 void STabletopView::ChangeMap(int32 Id)
 {
-    if(Model->SwitchMap(Id)){Map->LoadBackground(); Map->ResetView(); NewScript(); Refresh();}
+    if(Model->SwitchMap(Id))
+    {
+        Map->LoadBackground();
+        Map->ResetView();
+        if(LeftPage==8 && !Map->IsSpatialMap()) LeftPage=1;
+        NewScript();
+        Refresh();
+    }
 }
 void STabletopView::SwitchRole(ERole Role)
 {
@@ -143,8 +153,8 @@ TSharedRef<SWidget> STabletopView::MapsPanel()
         Map->LoadBackground();
         Map->ResetView();
         NewScript();
-        LeftPage=7;
-        ChooseTerrainBrush();
+        LeftPage=Map->IsSpatialMap()?8:7;
+        if(!Map->IsSpatialMap()) ChooseTerrainBrush();
         Refresh();
     };
     return SNew(SVerticalBox)
@@ -168,11 +178,13 @@ TSharedRef<SWidget> STabletopView::MapsPanel()
             Map->ResetView();
             Map->LoadBackground();
             NewScript();
+            if(NewMapPresentation==EMapPresentation::Spatial) LeftPage=8;
             Refresh();
         })]
         +SVerticalBox::Slot().AutoHeight().Padding(0,10,0,4)[Label(TEXT("STARTER MAPS"))]
         +SVerticalBox::Slot().AutoHeight().Padding(0,2)[Action(TEXT("River Crossing"),[CreateStarter](){CreateStarter(ETerrainStarter::RiverCrossing);})]
         +SVerticalBox::Slot().AutoHeight().Padding(0,2)[Action(TEXT("Ruined Hall"),[CreateStarter](){CreateStarter(ETerrainStarter::RuinedHall);})]
+        +SVerticalBox::Slot().AutoHeight().Padding(0,2)[Action(TEXT("Skybridge (3D)"),[CreateStarter](){CreateStarter(ETerrainStarter::Skybridge);})]
         +SVerticalBox::Slot().AutoHeight().Padding(0,5)[Action(TEXT("Duplicate current map"),[this](){if(Model->DuplicateMap(Model->ActiveMapId)!=INDEX_NONE){Map->LoadBackground(); Map->ResetView(); Refresh();}})]
         +SVerticalBox::Slot().AutoHeight()[Action(TEXT("Delete current map..."),[this](){DeleteMapId=Model->ActiveMapId;})]
         +SVerticalBox::Slot().AutoHeight()[SNew(SVerticalBox).Visibility_Lambda([this](){return DeleteMapId!=INDEX_NONE?EVisibility::Visible:EVisibility::Collapsed;})
@@ -232,10 +244,9 @@ TSharedRef<SWidget> STabletopView::SettingsPanel()
     +SVerticalBox::Slot().AutoHeight()[Field(TEXT("Map name"),[this](){return Model->Map().Name;},[this](FString V){if(Model->CanEditMap() && !V.TrimStartAndEnd().IsEmpty()){Model->Map().Name=V.Left(80); Model->Touch(); Refresh();}})]
     +SVerticalBox::Slot().AutoHeight().Padding(0,8,0,4)[PresentationPicker([this](){return Model->Map().Presentation;},[this](EMapPresentation Value)
     {
-        if(!Model->CanEditMap() || Model->Map().Presentation==Value) return;
-        Model->Map().Presentation=Value;
-        Model->Touch();
+        if(Model->Map().Presentation==Value || !Model->SetMapPresentation(Value)) return;
         Map->ResetView();
+        if(Value==EMapPresentation::Spatial) LeftPage=8;
     })]
     +SVerticalBox::Slot().AutoHeight()[Number(TEXT("Columns (safe resize)"),[this](){return float(Model->Map().Width);},[this](float V){Model->ResizeMap(FMath::RoundToInt(V),Model->Map().Height); Map->ResetView(); Refresh();},4,64)]
     +SVerticalBox::Slot().AutoHeight()[Number(TEXT("Rows (safe resize)"),[this](){return float(Model->Map().Height);},[this](float V){Model->ResizeMap(Model->Map().Width,FMath::RoundToInt(V)); Map->ResetView(); Refresh();},4,64)]

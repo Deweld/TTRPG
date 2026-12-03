@@ -30,7 +30,7 @@ void ATabletopPlayerController::ClientFriendJoinResult_Implementation(bool bSucc
 }
 
 void ATabletopPlayerController::ServerFriendCommand_Implementation(uint32 CommandId, int32 ExpectedMapId, uint8 Kind,
-    int32 TokenId, int32 Value, FIntPoint Cell, const FString& Text)
+    int32 TokenId, int32 Value, FIntPoint Cell, int32 Level, const FString& Text)
 {
     if (AuthenticatedPlayerId == INDEX_NONE) return;
     const double Now = FPlatformTime::Seconds();
@@ -45,7 +45,7 @@ void ATabletopPlayerController::ServerFriendCommand_Implementation(uint32 Comman
 
     ATabletopGameMode* Mode = GetWorld()->GetAuthGameMode<ATabletopGameMode>();
     if (!Mode || !Mode->HostedSession) return;
-    const FPlayerCommand Command{EPlayerCommand(Kind), TokenId, Value, Cell, Text};
+    const FPlayerCommand Command{EPlayerCommand(Kind), TokenId, Value, Cell, Text, Level};
     FString MacroMessage;
     if (!Mode->HostedSession->ApplyPlayerCommand(AuthenticatedPlayerId, ExpectedMapId, Command, &MacroMessage))
         ClientFriendCommandRejected(CommandId);
@@ -72,7 +72,8 @@ void ATabletopPlayerController::SendPlayerCommand(const FPlayerCommand& Command)
     if (!IsFriendClient() || !bFriendAuthenticated || !Board || !Board->HasEnteredSession()) return;
     FriendStatusText = TEXT("Connected to the DM’s table.");
     Board->Status = TEXT("Action sent to the host.");
-    ServerFriendCommand(++LatestFriendCommand, Board->ActiveMapId, uint8(Command.Kind), Command.TokenId, Command.Value, Command.Cell, Command.Text);
+    ServerFriendCommand(++LatestFriendCommand, Board->ActiveMapId, uint8(Command.Kind), Command.TokenId, Command.Value,
+        Command.Cell, Command.Level, Command.Text);
 }
 
 void ATabletopPlayerController::SendFriendMove(int32 TokenId, FIntPoint Destination)
@@ -83,6 +84,16 @@ void ATabletopPlayerController::SendFriendMove(int32 TokenId, FIntPoint Destinat
 void ATabletopPlayerController::SendFriendForcedMove(int32 TokenId, FIntPoint Destination)
 {
     SendPlayerCommand({EPlayerCommand::ForcedMove, TokenId, 0, Destination, {}});
+}
+
+void ATabletopPlayerController::SendFriendMoveSpatial(int32 TokenId, FIntVector Destination)
+{
+    SendPlayerCommand({EPlayerCommand::Move, TokenId, 0, {Destination.X, Destination.Y}, {}, Destination.Z});
+}
+
+void ATabletopPlayerController::SendFriendForcedMoveSpatial(int32 TokenId, FIntVector Destination)
+{
+    SendPlayerCommand({EPlayerCommand::ForcedMove, TokenId, 0, {Destination.X, Destination.Y}, {}, Destination.Z});
 }
 
 void ATabletopPlayerController::SendFriendRoll(int32 TokenId, int32 Sides)

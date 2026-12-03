@@ -118,7 +118,7 @@ bool FTabletopV3BoundsTest::RunTest(const FString&)
     Reject(TEXT("Missing link host rejected"), M);
     M = FBoardModel(); M.Map().Links.Add({TEXT("Unsafe"), TEXT("https://example.com\\file"), false});
     Reject(TEXT("Backslash URL ambiguity rejected"), M);
-    M = FBoardModel(); M.Map().Presentation = EMapPresentation(2); Reject(TEXT("Unknown map presentation rejected"), M);
+    M = FBoardModel(); M.Map().Presentation = EMapPresentation(3); Reject(TEXT("Unknown map presentation rejected"), M);
     return true;
 }
 

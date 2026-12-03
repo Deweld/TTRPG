@@ -24,7 +24,8 @@ FBoardModel::FLayoutCellState FBoardModel::LayoutCell(FIntPoint Cell) const
 
 bool FBoardModel::CanSetWall(FIntPoint Cell, bool bAdd) const
 {
-    return IsInside(Cell) && (!bAdd || (LayoutCell(Cell).Kind != ELayoutCellKind::Light && !TokenAt(Cell, false)));
+    return IsInside(Cell) && (!bAdd || (LayoutCell(Cell).Kind != ELayoutCellKind::Light && !TokenAt(Cell, false)
+        && Map().SpatialCells.FindRef({Cell.X, Cell.Y, 0}).Tile != ESpatialTile::Stairs));
 }
 
 bool FBoardModel::VisitLayoutStroke(FIntPoint From, FIntPoint To, TFunctionRef<bool(FIntPoint)> Visit) const
@@ -101,7 +102,7 @@ bool FBoardModel::PaintWalls(const TSet<FIntPoint>& Cells, bool bAdd)
 {
     if (!CanEditMap()) return false;
 
-    FLayoutEdit Edit;
+    TArray<FLayoutCellChange> Edit;
     for (const FIntPoint Cell : Cells)
     {
         if (Map().Walls.Contains(Cell) != bAdd && CanSetWall(Cell, bAdd))
@@ -140,22 +141,41 @@ bool FBoardModel::PlaceLight(FIntPoint Cell, float Range, bool bRemove)
 
 bool FBoardModel::ApplyLayoutEdit(const FLayoutEdit& Edit, bool bUndo)
 {
-    int32 LightCount = Map().Lights.Num();
-    for (const FLayoutCellChange& Change : Edit)
+    FMapData& Board = Map();
+    int32 LightCount = Board.Lights.Num();
+    for (const FLayoutCellChange& Change : Edit.Ground)
     {
         const FLayoutCellState& Expected = bUndo ? Change.After : Change.Before;
         const FLayoutCellState& Target = bUndo ? Change.Before : Change.After;
         const FLayoutCellState Actual = LayoutCell(Change.Cell);
         if (!IsInside(Change.Cell) || Actual != Expected
-            || (Target.Kind == ELayoutCellKind::Wall && Actual.Kind != ELayoutCellKind::Wall && TokenAt(Change.Cell, false))) return false;
+            || (Target.Kind == ELayoutCellKind::Wall && Actual.Kind != ELayoutCellKind::Wall && !CanSetWall(Change.Cell, true))) return false;
 
         LightCount -= Actual.Kind == ELayoutCellKind::Light;
         LightCount += Target.Kind == ELayoutCellKind::Light;
     }
     if (LightCount > MaxMapLights) return false;
 
-    FMapData& Board = Map();
-    for (const FLayoutCellChange& Change : Edit)
+    int32 SpatialCount = Board.SpatialCells.Num();
+    for (const FSpatialCellChange& Change : Edit.Spatial)
+    {
+        const FSpatialCell& Expected = bUndo ? Change.After : Change.Before;
+        const FSpatialCell& Target = bUndo ? Change.Before : Change.After;
+        const FSpatialCell Actual = Board.SpatialCells.FindRef(Change.Position);
+        if (Board.Presentation != EMapPresentation::Spatial || !Board.ContainsSpace(Change.Position) || Actual != Expected
+            || !Target.IsValid()) return false;
+        if (Change.Position.Z == 0 && !Target.IsEmpty()
+            && (Target.Tile != ESpatialTile::Stairs || !Target.Terrain.IsEmpty() || Board.HasSpaceWall(Change.Position))) return false;
+
+        const FToken* Token = TokenAtSpatial(Change.Position, false);
+        const bool bSupportsToken = Change.Position.Z == 0 || Target.Tile == ESpatialTile::Floor || Target.Tile == ESpatialTile::Stairs;
+        if (Token && (Target.Tile == ESpatialTile::Wall || (Token->Travel == ETokenTravel::Grounded && !bSupportsToken))) return false;
+        SpatialCount -= !Actual.IsEmpty();
+        SpatialCount += !Target.IsEmpty();
+    }
+    if (SpatialCount > FMapData::MaxSpatialTiles) return false;
+
+    for (const FLayoutCellChange& Change : Edit.Ground)
     {
         const FLayoutCellState& Previous = bUndo ? Change.After : Change.Before;
         const FLayoutCellState& Target = bUndo ? Change.Before : Change.After;
@@ -179,12 +199,28 @@ bool FBoardModel::ApplyLayoutEdit(const FLayoutEdit& Edit, bool bUndo)
             else Board.Terrain.Add(Change.Cell, Target.Terrain);
         }
     }
+    for (const FSpatialCellChange& Change : Edit.Spatial)
+    {
+        const FSpatialCell& Target = bUndo ? Change.Before : Change.After;
+        if (Target.IsEmpty()) Board.SpatialCells.Remove(Change.Position);
+        else Board.SpatialCells.Add(Change.Position, Target);
+    }
     return true;
 }
 
-bool FBoardModel::CommitLayoutEdit(FLayoutEdit Edit)
+bool FBoardModel::CommitLayoutEdit(TArray<FLayoutCellChange> Edit)
 {
-    if (Edit.IsEmpty() || !ApplyLayoutEdit(Edit, false)) return false;
+    return !Edit.IsEmpty() && StoreLayoutEdit({MoveTemp(Edit), {}});
+}
+
+bool FBoardModel::CommitSpatialEdit(TArray<FSpatialCellChange> Edit)
+{
+    return !Edit.IsEmpty() && StoreLayoutEdit({{}, MoveTemp(Edit)});
+}
+
+bool FBoardModel::StoreLayoutEdit(FLayoutEdit Edit)
+{
+    if (!ApplyLayoutEdit(Edit, false)) return false;
 
     FLayoutHistory& History = LayoutHistory.FindOrAdd(ActiveMapId);
     History.Redo.Reset();

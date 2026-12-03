@@ -70,6 +70,29 @@ JObject CellObject(FIntPoint C)
 {
     auto J = MakeShared<FJsonObject>(); J->SetNumberField(TEXT("x"), C.X); J->SetNumberField(TEXT("y"), C.Y); return J;
 }
+
+void WriteTokenSpace(FJsonObject& Object, const FToken& Token)
+{
+    if (Token.Level != 0) Object.SetNumberField(TEXT("level"), Token.Level);
+    if (Token.Travel != ETokenTravel::Grounded) Object.SetNumberField(TEXT("travel"), int32(Token.Travel));
+}
+
+bool ReadTokenSpace(const FJsonObject& Object, const FMapData& Map, FToken& Token)
+{
+    int32 Level = 0;
+    int32 Travel = int32(ETokenTravel::Grounded);
+    if (Object.HasField(TEXT("level")) && (!Object.HasTypedField<EJson::Number>(TEXT("level"))
+        || !Int(Object, TEXT("level"), 0, FMapData::MaxLevel, Level))) return false;
+    if (Object.HasField(TEXT("travel")) && (!Object.HasTypedField<EJson::Number>(TEXT("travel"))
+        || !Int(Object, TEXT("travel"), int32(ETokenTravel::Grounded), int32(ETokenTravel::Floating), Travel))) return false;
+    if (Map.Presentation != EMapPresentation::Spatial && (Level != 0 || Travel != int32(ETokenTravel::Grounded))) return false;
+
+    Token.Level = Level;
+    Token.Travel = ETokenTravel(Travel);
+    const FIntVector Position = Token.Space();
+    return Map.ContainsSpace(Position) && !Map.HasSpaceWall(Position)
+        && (Token.Travel != ETokenTravel::Grounded || Map.HasFloor(Position));
+}
 bool ReadWalls(const FJsonObject& J, FMapData& M)
 {
     const JValues* Values=nullptr;
@@ -79,6 +102,30 @@ bool ReadWalls(const FJsonObject& J, FMapData& M)
         const JObject* O=nullptr; FIntPoint C;
         if (!V || !V->TryGetObject(O) || !Cell(**O, M, C) || M.Walls.Contains(C)) return false;
         M.Walls.Add(C);
+    }
+    return true;
+}
+
+JValues WriteNumberRow(TConstArrayView<int32> Fields)
+{
+    JValues Row;
+    Row.Reserve(Fields.Num());
+    for (int32 Value : Fields) Row.Add(MakeShared<FJsonValueNumber>(Value));
+    return Row;
+}
+
+bool ReadNumberRow(const TSharedPtr<FJsonValue>& Value, TConstArrayView<int32> Maxima, TArrayView<int32> Fields)
+{
+    const JValues* Row = nullptr;
+    if (!Value || !Value->TryGetArray(Row) || Row->Num() != Maxima.Num() || Row->Num() != Fields.Num()) return false;
+
+    for (int32 Index = 0; Index < Row->Num(); ++Index)
+    {
+        double Number = 0;
+        const auto& Field = (*Row)[Index];
+        if (!Field || Field->Type != EJson::Number || !Field->TryGetNumber(Number) || !FMath::IsFinite(Number)
+            || Number < 0 || Number > Maxima[Index] || Number != FMath::FloorToDouble(Number)) return false;
+        Fields[Index] = int32(Number);
     }
     return true;
 }
@@ -98,10 +145,7 @@ void WriteTerrain(FJsonObject& Layout, const FMapData& Map)
         const FTerrainCell& CellTerrain = Map.Terrain.FindChecked(Position);
         const int32 Fields[] = {Position.X, Position.Y, int32(CellTerrain.Surface), int32(CellTerrain.Piece),
             int32(CellTerrain.SurfaceTint), int32(CellTerrain.PieceTint), int32(CellTerrain.Rotation)};
-        JValues Row;
-        Row.Reserve(UE_ARRAY_COUNT(Fields));
-        for (int32 Value : Fields) Row.Add(MakeShared<FJsonValueNumber>(Value));
-        Terrain.Add(MakeShared<FJsonValueArray>(MoveTemp(Row)));
+        Terrain.Add(MakeShared<FJsonValueArray>(WriteNumberRow(Fields)));
     }
     Layout.SetArrayField(TEXT("terrain"), MoveTemp(Terrain));
 }
@@ -118,24 +162,67 @@ bool ReadTerrain(const FJsonObject& Layout, FMapData& Map)
     Map.Terrain.Reserve(Terrain->Num());
     for (const auto& Value : *Terrain)
     {
-        const JValues* Row = nullptr;
-        if (!Value || !Value->TryGetArray(Row) || Row->Num() != UE_ARRAY_COUNT(Maxima)) return false;
-
         int32 Fields[UE_ARRAY_COUNT(Maxima)];
-        for (int32 Index = 0; Index < Row->Num(); ++Index)
-        {
-            double Number = 0;
-            const auto& Field = (*Row)[Index];
-            if (!Field || Field->Type != EJson::Number || !Field->TryGetNumber(Number) || !FMath::IsFinite(Number)
-                || Number < 0 || Number > Maxima[Index] || Number != FMath::FloorToDouble(Number)) return false;
-            Fields[Index] = int32(Number);
-        }
+        if (!ReadNumberRow(Value, Maxima, Fields)) return false;
 
         const FIntPoint Position(Fields[0], Fields[1]);
         const FTerrainCell CellTerrain{ETerrainSurface(Fields[2]), ETerrainPiece(Fields[3]), ETerrainTint(Fields[4]),
             ETerrainTint(Fields[5]), uint8(Fields[6])};
         if (!CellTerrain.IsValid() || CellTerrain.IsEmpty() || Map.Terrain.Contains(Position)) return false;
         Map.Terrain.Add(Position, CellTerrain);
+    }
+    return true;
+}
+
+void WriteSpatialLayout(FJsonObject& Layout, const FMapData& Map)
+{
+    if (Map.SpatialCells.IsEmpty()) return;
+
+    TArray<FIntVector> Positions;
+    Map.SpatialCells.GenerateKeyArray(Positions);
+    Positions.Sort([](FIntVector A, FIntVector B)
+    {
+        if (A.Z != B.Z) return A.Z < B.Z;
+        return A.Y == B.Y ? A.X < B.X : A.Y < B.Y;
+    });
+
+    JValues Spatial;
+    Spatial.Reserve(Positions.Num());
+    for (FIntVector Position : Positions)
+    {
+        const FSpatialCell& CellData = Map.SpatialCells.FindChecked(Position);
+        const FTerrainCell& Terrain = CellData.Terrain;
+        const int32 Fields[] = {Position.X, Position.Y, Position.Z, int32(CellData.Tile), int32(Terrain.Surface),
+            int32(Terrain.Piece), int32(Terrain.SurfaceTint), int32(Terrain.PieceTint), int32(Terrain.Rotation)};
+        Spatial.Add(MakeShared<FJsonValueArray>(WriteNumberRow(Fields)));
+    }
+    Layout.SetArrayField(TEXT("spatial"), MoveTemp(Spatial));
+}
+
+bool ReadSpatialLayout(const FJsonObject& Layout, FMapData& Map)
+{
+    if (!Layout.HasField(TEXT("spatial"))) return true;
+
+    const JValues* Spatial = nullptr;
+    if (!Layout.TryGetArrayField(TEXT("spatial"), Spatial) || Spatial->Num() > FMapData::MaxSpatialTiles) return false;
+    if (Map.Presentation != EMapPresentation::Spatial) return Spatial->IsEmpty();
+
+    const int32 Maxima[] = {Map.Width - 1, Map.Height - 1, FMapData::MaxLevel, int32(ESpatialTile::Stairs),
+        int32(ETerrainSurface::Count) - 1, int32(ETerrainPiece::Count) - 1, int32(ETerrainTint::Count) - 1,
+        int32(ETerrainTint::Count) - 1, 3};
+    Map.SpatialCells.Reserve(Spatial->Num());
+    for (const auto& Value : *Spatial)
+    {
+        int32 Fields[UE_ARRAY_COUNT(Maxima)];
+        if (!ReadNumberRow(Value, Maxima, Fields)) return false;
+
+        const FIntVector Position(Fields[0], Fields[1], Fields[2]);
+        const FSpatialCell CellData{ESpatialTile(Fields[3]), {ETerrainSurface(Fields[4]), ETerrainPiece(Fields[5]),
+            ETerrainTint(Fields[6]), ETerrainTint(Fields[7]), uint8(Fields[8])}};
+        if (!CellData.IsValid() || CellData.IsEmpty() || Map.SpatialCells.Contains(Position)) return false;
+        if (Position.Z == 0 && (CellData.Tile != ESpatialTile::Stairs || !CellData.Terrain.IsEmpty()
+            || Map.Walls.Contains(FIntPoint(Position.X, Position.Y)))) return false;
+        Map.SpatialCells.Add(Position, CellData);
     }
     return true;
 }
@@ -169,6 +256,7 @@ JObject WriteMapLayout(const FMapData& Map)
     Layout->SetArrayField(TEXT("walls"), MoveTemp(Walls));
     Layout->SetArrayField(TEXT("lights"), MoveTemp(Lights));
     WriteTerrain(*Layout, Map);
+    WriteSpatialLayout(*Layout, Map);
     return Layout;
 }
 
@@ -177,7 +265,7 @@ bool ReadMapLayout(const FJsonObject& Layout, FMapData& Map)
     int32 Grid = 0;
     int32 Presentation = int32(EMapPresentation::Tactical);
     if (Layout.HasField(TEXT("presentation")) && (!Layout.HasTypedField<EJson::Number>(TEXT("presentation"))
-        || !Int(Layout, TEXT("presentation"), int32(EMapPresentation::Tactical), int32(EMapPresentation::Diorama), Presentation))) return false;
+        || !Int(Layout, TEXT("presentation"), int32(EMapPresentation::Tactical), int32(EMapPresentation::Spatial), Presentation))) return false;
 
     const JValues* Lights = nullptr;
     if (!Text(Layout, TEXT("name"), Map.Name, 80) || !Int(Layout, TEXT("width"), 4, 64, Map.Width)
@@ -203,7 +291,7 @@ bool ReadMapLayout(const FJsonObject& Layout, FMapData& Map)
         LightCells.Add(Light.Cell);
         Map.Lights.Add(Light);
     }
-    return true;
+    return ReadSpatialLayout(Layout, Map);
 }
 
 bool ReadMapPieces(const FJsonObject& Root, const FMapData& Map, TArray<FToken>& Pieces)
@@ -211,14 +299,14 @@ bool ReadMapPieces(const FJsonObject& Root, const FMapData& Map, TArray<FToken>&
     const JValues* Values = nullptr;
     if (!Root.TryGetArrayField(TEXT("pieces"), Values) || Values->Num() > 512) return false;
 
-    TSet<FIntPoint> Occupied;
+    TSet<FIntVector> Occupied;
     for (const auto& Value : *Values)
     {
         const JObject* Object = nullptr;
         FToken Piece;
         int32 Kind = 0;
         if (!Value || !Value->TryGetObject(Object) || !Cell(**Object, Map, Piece.Cell)
-            || Map.Walls.Contains(Piece.Cell) || Occupied.Contains(Piece.Cell)
+            || !ReadTokenSpace(**Object, Map, Piece) || Occupied.Contains(Piece.Space())
             || !Text(**Object, TEXT("name"), Piece.Name, 80) || !Int(**Object, TEXT("kind"), 0, 2, Kind)
             || !Float(**Object, TEXT("facing"), 0, 360, Piece.Facing)) return false;
 
@@ -229,7 +317,7 @@ bool ReadMapPieces(const FJsonObject& Root, const FMapData& Map, TArray<FToken>&
             Piece.Sheet.MaxHP = 1;
             Piece.Bars.Reset();
         }
-        Occupied.Add(Piece.Cell);
+        Occupied.Add(Piece.Space());
         Pieces.Add(MoveTemp(Piece));
     }
     return true;
@@ -239,7 +327,8 @@ constexpr TCHAR MapPackageFormat[] = TEXT("TTRPG.Tabletop.Map");
 constexpr int32 MapPackageVersion = 1;
 constexpr int32 MaxBackgroundBase64 = FBase64::GetEncodedDataSize(MaxBackgroundBytes);
 constexpr int32 MaxMapPackageBytes = MaxBackgroundBase64 + 1024 * 1024;
-constexpr int32 MaxMapPackageJsonTokens = 64 * 1024; // Includes walls and both terrain layers on every cell of a 64 x 64 map.
+// Ground layout and pieces plus nine values and two array delimiters per spatial cell.
+constexpr int32 MaxMapPackageJsonTokens = 64 * 1024 + FMapData::MaxSpatialTiles * 11;
 bool Identifier(const FString& Name)
 {
     if (Name.IsEmpty() || Name.Len() > 40) return false;
@@ -368,6 +457,7 @@ FString FBoardModel::ToJson() const
     for (const FToken& T : Tokens)
     {
         auto J = CellObject(T.Cell); J->SetNumberField(TEXT("id"), T.Id); J->SetStringField(TEXT("name"), T.Name);
+        WriteTokenSpace(*J, T);
         J->SetNumberField(TEXT("kind"), int32(T.Kind)); J->SetNumberField(TEXT("hp"), T.HP);
         if (T.MiniatureId.IsValid()) J->SetStringField(TEXT("miniature"), T.MiniatureId.ToString(EGuidFormats::Digits));
         J->SetNumberField(TEXT("map"), T.MapId); J->SetNumberField(TEXT("owner"), T.OwnerId); J->SetBoolField(TEXT("hidden"), T.bHidden);
@@ -449,7 +539,7 @@ bool FBoardModel::LoadJson(const FString& Json)
         if (!Int(*Root, TEXT("activeMap"), 1, 1000000, Candidate.ActiveMapId) || !Candidate.FindMap(Candidate.ActiveMapId)
             || !Int(*Root, TEXT("viewingPlayer"), 1, 1000000, Candidate.ViewingPlayerId) || !Candidate.Player()) return Fail();
     }
-    TSet<int32> TokenIds; TMap<int32, TSet<FIntPoint>> Occupied;
+    TSet<int32> TokenIds; TMap<int32, TSet<FIntVector>> Occupied;
     for (const auto& V : *JT)
     {
         const JObject* J=nullptr; FToken T; int32 Kind=0;
@@ -491,10 +581,11 @@ bool FBoardModel::LoadJson(const FString& Json)
             }
         }
         const FMapData* M = Candidate.FindMap(T.MapId);
-        if (!M || !Cell(**J, *M, T.Cell) || M->Walls.Contains(T.Cell) || Occupied.FindOrAdd(T.MapId).Contains(T.Cell) || T.HP > T.Sheet.MaxHP) return Fail();
+        if (!M || !Cell(**J, *M, T.Cell) || !ReadTokenSpace(**J, *M, T)
+            || Occupied.FindOrAdd(T.MapId).Contains(T.Space()) || T.HP > T.Sheet.MaxHP) return Fail();
         if (T.OwnerId && !Candidate.Players.ContainsByPredicate([&](const FLocalPlayer& P) { return P.Id == T.OwnerId && P.MapId == T.MapId; })) return Fail();
         T.bOwnedByPlayer = T.OwnerId == 1;
-        TokenIds.Add(T.Id); Occupied.FindOrAdd(T.MapId).Add(T.Cell); Candidate.NextId = FMath::Max(Candidate.NextId, T.Id + 1);
+        TokenIds.Add(T.Id); Occupied.FindOrAdd(T.MapId).Add(T.Space()); Candidate.NextId = FMath::Max(Candidate.NextId, T.Id + 1);
         Candidate.Tokens.Add(MoveTemp(T));
     }
     for (const FMapData& M : Candidate.Maps)
@@ -561,6 +652,7 @@ bool FBoardModel::SaveMapPackage(int32 MapId, const FString& FilePath, FString& 
     {
         if (Token.MapId != MapId || Token.OwnerId != 0 || Token.bHidden) continue;
         auto Piece = CellObject(Token.Cell);
+        WriteTokenSpace(*Piece, Token);
         Piece->SetStringField(TEXT("name"), Token.Name);
         Piece->SetNumberField(TEXT("kind"), int32(Token.Kind));
         Piece->SetNumberField(TEXT("facing"), Token.Facing);

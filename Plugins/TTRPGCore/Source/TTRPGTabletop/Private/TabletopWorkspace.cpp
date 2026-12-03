@@ -207,8 +207,13 @@ bool FBoardModel::CanRequestForcedMove(const FToken& Target) const
 int32 FBoardModel::RequestForcedMove(int32 TargetId,FIntPoint Cell)
 {
     const FToken* Target=Find(TargetId);
-    if(!Target || !CanRequestForcedMove(*Target) || Target->Cell==Cell || !IsCellVisible(Cell)
-        || !IsAvailable(Cell,TargetId) || PathDistance(*Target,Cell)<0 || NextProposalId>=1000000) return INDEX_NONE;
+    return RequestForcedMoveSpatial(TargetId,{Cell.X,Cell.Y,Target?Target->Level:0});
+}
+int32 FBoardModel::RequestForcedMoveSpatial(int32 TargetId,FIntVector Position)
+{
+    const FToken* Target=Find(TargetId);
+    if(!Target || !CanRequestForcedMove(*Target) || Target->Space()==Position || !IsSpaceVisible(Position)
+        || !IsAvailableSpatial(Position,TargetId) || SpatialPathDistance(*Target,Position)<0 || NextProposalId>=1000000) return INDEX_NONE;
     const FToken* Actor=Find(ActiveTurnId());
     if(ForcedMoves.ContainsByPredicate([&](const FForcedMove& P){return P.State==EMoveProposalState::Pending && P.PlayerId==ViewingPlayerId && P.TargetId==TargetId;}))
     {Status=TEXT("A request for this token is already awaiting the DM."); return INDEX_NONE;}
@@ -220,7 +225,8 @@ int32 FBoardModel::RequestForcedMove(int32 TargetId,FIntPoint Cell)
     }
     FForcedMove P; P.Id=NextProposalId++; P.MapId=ActiveMapId; P.ActorId=Actor->Id; P.TargetId=TargetId;
     P.PlayerId=ViewingPlayerId; P.TargetOwnerId=Target->OwnerId; P.ActorCell=Actor->Cell; P.TargetCell=Target->Cell;
-    P.Destination=Cell; P.TurnGeneration=MapTurnGenerations.FindRef(ActiveMapId);
+    P.ActorLevel=Actor->Level; P.TargetLevel=Target->Level;
+    P.Destination={Position.X,Position.Y}; P.DestinationLevel=Position.Z; P.TurnGeneration=MapTurnGenerations.FindRef(ActiveMapId);
     ForcedMoves.Add(P); Log(TEXT("Forced movement submitted to the DM. The target has not moved.")); return P.Id;
 }
 bool FBoardModel::ResolveForcedMove(int32 ProposalId,bool bApprove)
@@ -232,19 +238,21 @@ bool FBoardModel::ResolveForcedMove(int32 ProposalId,bool bApprove)
     if(P->MapId!=ActiveMapId) {Status=TEXT("Open the request's map before approving it."); return false;}
     const FToken* Actor=Find(P->ActorId); FToken* Target=Tokens.FindByPredicate([P](const FToken& V){return V.Id==P->TargetId;});
     const FLocalPlayer* Author=Players.FindByPredicate([P](const FLocalPlayer& V){return V.Id==P->PlayerId;});
+    const FIntVector Destination(P->Destination.X,P->Destination.Y,P->DestinationLevel);
     bool Valid=P->MapId==ActiveMapId && Map().bCombat && P->TurnGeneration==MapTurnGenerations.FindRef(P->MapId) && ActiveTurnId()==P->ActorId
         && Actor && Target && Author && Author->MapId==P->MapId && Actor->MapId==P->MapId && Target->MapId==P->MapId
         && Actor->OwnerId==P->PlayerId && Target->OwnerId==P->TargetOwnerId && Actor->Cell==P->ActorCell && Target->Cell==P->TargetCell
-        && !Actor->bHidden && !Target->bHidden && IsAvailable(P->Destination,P->TargetId);
+        && Actor->Level==P->ActorLevel && Target->Level==P->TargetLevel
+        && !Actor->bHidden && !Target->bHidden && IsAvailableSpatial(Destination,P->TargetId);
     if(Valid)
     {
         // Re-evaluate the proposer's current vision instead of trusting visibility when submitted.
         FBoardModel Preview=*this; Preview.Role=ERole::Player; Preview.ViewingPlayerId=P->PlayerId;
         Preview.Touch();
-        Valid=Preview.IsCellVisible(Target->Cell) && Preview.IsCellVisible(P->Destination) && PathDistance(*Target,P->Destination)>=0;
+        Valid=Preview.IsSpaceVisible(Target->Space()) && Preview.IsSpaceVisible(Destination) && SpatialPathDistance(*Target,Destination)>=0;
     }
     if(!Valid) {P->State=EMoveProposalState::Stale; Log(TEXT("Movement request is stale or no longer permitted. Ask the player to resubmit.")); return false;}
-    Target->Cell=P->Destination; P->State=EMoveProposalState::Approved;
+    Target->Cell=P->Destination; Target->Level=P->DestinationLevel; P->State=EMoveProposalState::Approved;
     const int32 TargetId=Target->Id;
     Log(TEXT("DM approved forced movement. The target's movement allowance is unchanged.")); EmitEvent(TEXT("move"),TargetId); return true;
 }

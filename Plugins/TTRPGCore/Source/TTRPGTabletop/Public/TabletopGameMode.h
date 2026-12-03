@@ -24,6 +24,8 @@ public:
     FString FriendStatus() const { return FriendStatusText; }
     void SendFriendMove(int32 TokenId, FIntPoint Destination);
     void SendFriendForcedMove(int32 TokenId, FIntPoint Destination);
+    void SendFriendMoveSpatial(int32 TokenId, FIntVector Destination);
+    void SendFriendForcedMoveSpatial(int32 TokenId, FIntVector Destination);
     void SendFriendRoll(int32 TokenId, int32 Sides);
     void SendFriendMacro(int32 MacroId, int32 TokenId);
     void SendFriendRename(int32 TokenId, const FString& Name);
@@ -41,7 +43,7 @@ private:
     UFUNCTION(Client, Reliable)
     void ClientFriendJoinResult(bool bSuccess);
     UFUNCTION(Server, Reliable)
-    void ServerFriendCommand(uint32 CommandId, int32 ExpectedMapId, uint8 Kind, int32 TokenId, int32 Value, FIntPoint Cell, const FString& Text);
+    void ServerFriendCommand(uint32 CommandId, int32 ExpectedMapId, uint8 Kind, int32 TokenId, int32 Value, FIntPoint Cell, int32 Level, const FString& Text);
     UFUNCTION(Client, Reliable)
     void ClientFriendCommandRejected(uint32 CommandId);
     UFUNCTION(Client, Reliable)

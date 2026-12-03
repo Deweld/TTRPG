@@ -113,6 +113,7 @@ TSharedRef<SWidget> STabletopView::TokenPanel()
     return SNew(SVerticalBox)
     +SVerticalBox::Slot().AutoHeight()[Label(TEXT("TOKEN INSTANCE"),15)]
     +SVerticalBox::Slot().AutoHeight().Padding(0,7)[LiveText([this](){const auto* T=Model->Selected();return T?FString::Printf(TEXT("%s / ID %d\nOwner: %d"),*T->Name,T->Id,T->OwnerId):TEXT("Select a token on the board or roster.");})]
+    +SVerticalBox::Slot().AutoHeight().Padding(0,4)[TokenTravelPanel()]
     +SVerticalBox::Slot().AutoHeight().Padding(0,6,0,14)[MiniaturePanel()]
     +SVerticalBox::Slot().AutoHeight()[Guard(SNew(SVerticalBox)
         +SVerticalBox::Slot().AutoHeight()[Action(TEXT("Owner: DM / unowned"),[this](){Model->SetOwner(Model->SelectedId,0);})]
@@ -309,6 +310,10 @@ void STabletopView::Construct(const FArguments& Args)
     {
         return Model->CanEditMap()?EVisibility::Visible:EVisibility::Collapsed;
     })[Action(TEXT("Terrain"),[this](){LeftPage=7;ChooseTerrainBrush();},true)]];
+    First->AddSlot().FillWidth(1).Padding(2)[SNew(SBox).Visibility_Lambda([this]()
+    {
+        return Model->CanEditMap() && Map->IsSpatialMap()?EVisibility::Visible:EVisibility::Collapsed;
+    })[Action(TEXT("3D"),[this](){LeftPage=8;},true)]];
     LeftTabs->AddSlot().AutoHeight()[First];LeftTabs->AddSlot().AutoHeight()[Second];LeftTabs->AddSlot().AutoHeight()[Third];
     auto RightTabs=SNew(SVerticalBox).Visibility_Lambda([this](){return Model->Workspace==EWorkspace::Script?EVisibility::Collapsed:EVisibility::Visible;});
     auto RightFirst=SNew(SHorizontalBox),RightSecond=SNew(SHorizontalBox);
@@ -327,7 +332,8 @@ void STabletopView::Construct(const FArguments& Args)
             +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[LightingPanel()]]
             +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[ScriptLibrary()]]
             +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[FriendsPanel()]]
-            +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[TerrainPanel()]]];
+            +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[TerrainPanel()]]
+            +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[SpatialToolsPanel()]]];
     auto RightPane=SNew(SVerticalBox)
         +SVerticalBox::Slot().AutoHeight()[RightTabs]
         +SVerticalBox::Slot().FillHeight(1).Padding(5,10)[SNew(SWidgetSwitcher).WidgetIndex_Lambda([this](){return Model->Workspace==EWorkspace::Script?5:RightPage;})
@@ -349,12 +355,15 @@ void STabletopView::Construct(const FArguments& Args)
             +SHorizontalBox::Slot().FillWidth(1)[LiveText([this]()
             {
                 const FMapData& Board=Model->Map();
-                return Board.Name+(Board.Presentation==EMapPresentation::Diorama?TEXT(" / DIORAMA"):TEXT(" / TACTICAL"));
+                return Board.Name+(Board.Presentation==EMapPresentation::Spatial?TEXT(" / 3D SPACE"):
+                    Board.Presentation==EMapPresentation::Diorama?TEXT(" / DIORAMA"):TEXT(" / TACTICAL"));
             },15)]
             +SHorizontalBox::Slot().AutoWidth()[Action(TEXT("Fit map"),[this](){Map->ResetView();})]]
+        +SVerticalBox::Slot().AutoHeight()[SpatialControlBar()]
         +SVerticalBox::Slot().FillHeight(1)[Map.ToSharedRef()]
         +SVerticalBox::Slot().AutoHeight().Padding(5,6)[LiveText([this]()
         {
+            if(Map->IsSpatialMap()) return TEXT("Alt + right drag to orbit · Right drag to pan · Page Up/Down to change level");
             return Model->Workspace==EWorkspace::MapEditor
                 ? TEXT("Right drag to pan · Wheel to zoom · Ctrl+Z to undo layout")
                 : TEXT("Drag a token to move · Right drag to pan · Wheel to zoom");

@@ -60,9 +60,36 @@ Choose **Map fidelity** when creating a map, or change it later in **Build →
 Grid & image**. **Tactical** looks straight down for precise drafting and quick
 setup. **Diorama** tilts the same board into an angled view with raised stone
 walls, projected artwork and warm lighting around placed torches. Both modes
-use the same cells, drag controls, walls, tokens and scripts. The chosen mode
+use the same cells, drag controls, walls, tokens and scripts. **3D Space** adds
+playable elevation and an orbiting camera. The chosen mode
 travels with the map package and is shown to connected players. Existing maps
 open in Tactical until the DM changes them.
+
+### Build and play in 3D
+
+Create a map with **3D Space** selected, switch an existing map in **Grid &
+image**, or open **Build → Maps → Skybridge (3D)** for an editable example.
+Maps have levels 0–11. Each level uses the map's distance per cell. Use
+**Level −/+** or **Page Up/Down** to select a level. Turn on **Hide above** to
+edit interiors. Use the **Orbit** buttons or **Alt + right-drag** to turn the
+camera. Right-drag pans the board.
+
+In **Build → 3D**, use **Brush** or **Rectangle** to paint floors and walls.
+Use **Stairs up** on the lower level and put a floor directly above the stairs
+to connect the levels. **Build → Terrain** can color or decorate the upper
+floors. An upper floor blocks passage through it from below except at stairs.
+
+In **Token Edit → 3D Movement**, the DM can set a selected character or prop to
+**Flying** or **Floating**. In Play, select a token you control and use **Rise**,
+**Descend**, or **Land**. **Alt + Page Up/Down** raises or lowers the selected
+token. Drag to move across its current elevation, or click a destination on the
+focused level with the token selected. Walls, floors, occupied spaces and
+movement budgets constrain the route. **Land** moves down to the floor beneath
+the token. The DM can set it to **Grounded** after it lands.
+
+Spatial layouts and token elevation persist in saves. Layout packages carry the
+3D construction and eligible placements. Both sides of a friend session need a
+build with 3D Space support.
 
 ### Terrain palette
 

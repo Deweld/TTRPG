@@ -7,7 +7,7 @@ namespace TTRPG::Tabletop
 {
 namespace
 {
-constexpr int32 SessionWireVersion = 3;
+constexpr int32 SessionWireVersion = 4;
 
 template<typename Element, typename SerializeElement>
 void SerializeArray(FArchive& Ar, TArray<Element>& Values, int32 Limit, SerializeElement Serialize)
@@ -27,12 +27,38 @@ void SerializeArray(FArchive& Ar, TArray<Element>& Values, int32 Limit, Serializ
     }
 }
 
-void SerializeToken(FArchive& Ar, FToken& Token, int32 PlayerId, int32 MapId)
+void SerializeToken(FArchive& Ar, FToken& Token, int32 PlayerId, const FMapData& Map)
 {
     uint8 Kind = uint8(Token.Kind);
     uint8 HasMiniature = Token.MiniatureId.IsValid() ? 1 : 0;
     bool bOwned = Token.OwnerId == PlayerId;
     Ar << Token.Id << Token.Name << Token.Cell << Kind << bOwned << HasMiniature;
+    if (Map.Presentation == EMapPresentation::Spatial)
+    {
+        if (Token.Level < 0 || Token.Level > FMapData::MaxLevel)
+        {
+            Ar.SetError();
+            return;
+        }
+        uint8 Level = uint8(Token.Level);
+        uint8 Travel = uint8(Token.Travel);
+        Ar << Level << Travel;
+        if (Level > FMapData::MaxLevel || Travel > uint8(ETokenTravel::Floating))
+        {
+            Ar.SetError();
+            return;
+        }
+        if (Ar.IsLoading())
+        {
+            Token.Level = Level;
+            Token.Travel = ETokenTravel(Travel);
+        }
+    }
+    else if (Token.Level != 0 || Token.Travel != ETokenTravel::Grounded)
+    {
+        Ar.SetError();
+        return;
+    }
     if (HasMiniature == 1)
     {
         Ar << Token.MiniatureId;
@@ -46,7 +72,7 @@ void SerializeToken(FArchive& Ar, FToken& Token, int32 PlayerId, int32 MapId)
     {
         if (Kind > uint8(ETokenKind::Prop)) Ar.SetError();
         Token.Kind = ETokenKind(Kind);
-        Token.MapId = MapId;
+        Token.MapId = Map.Id;
         Token.OwnerId = bOwned ? PlayerId : 0;
         if (Token.Kind == ETokenKind::Prop) Token.Bars.Reset();
     }
@@ -69,6 +95,20 @@ void SerializeToken(FArchive& Ar, FToken& Token, int32 PlayerId, int32 MapId)
     {
         Ar << Bar.Label << Bar.ValueAttribute << Bar.MaxAttribute;
     });
+}
+
+void SerializeTerrainCell(FArchive& Ar, FTerrainCell& Terrain)
+{
+    uint8 Surface = uint8(Terrain.Surface);
+    uint8 Piece = uint8(Terrain.Piece);
+    uint8 SurfaceTint = uint8(Terrain.SurfaceTint);
+    uint8 PieceTint = uint8(Terrain.PieceTint);
+    Ar << Surface << Piece << SurfaceTint << PieceTint << Terrain.Rotation;
+    Terrain.Surface = ETerrainSurface(Surface);
+    Terrain.Piece = ETerrainPiece(Piece);
+    Terrain.SurfaceTint = ETerrainTint(SurfaceTint);
+    Terrain.PieceTint = ETerrainTint(PieceTint);
+    if (!Terrain.IsValid()) Ar.SetError();
 }
 
 void SerializeTerrain(FArchive& Ar, FMapData& Map, const TArray<FIntPoint>& VisibleCells)
@@ -115,21 +155,138 @@ void SerializeTerrain(FArchive& Ar, FMapData& Map, const TArray<FIntPoint>& Visi
 
         const FIntPoint Cell(CellIndex % Map.Width, CellIndex / Map.Width);
         FTerrainCell Terrain = Ar.IsSaving() ? Map.Terrain.FindChecked(Cell) : FTerrainCell();
-        uint8 Surface = uint8(Terrain.Surface);
-        uint8 Piece = uint8(Terrain.Piece);
-        uint8 SurfaceTint = uint8(Terrain.SurfaceTint);
-        uint8 PieceTint = uint8(Terrain.PieceTint);
-        Ar << Surface << Piece << SurfaceTint << PieceTint << Terrain.Rotation;
-        Terrain.Surface = ETerrainSurface(Surface);
-        Terrain.Piece = ETerrainPiece(Piece);
-        Terrain.SurfaceTint = ETerrainTint(SurfaceTint);
-        Terrain.PieceTint = ETerrainTint(PieceTint);
-        if (Ar.IsError() || !Terrain.IsValid() || Terrain.IsEmpty() || (Map.bVision && !Visible.Contains(Cell)))
+        SerializeTerrainCell(Ar, Terrain);
+        if (Ar.IsError() || Terrain.IsEmpty() || (Map.bVision && !Visible.Contains(Cell)))
         {
             Ar.SetError();
             return;
         }
         if (Ar.IsLoading()) Map.Terrain.Add(Cell, Terrain);
+    }
+}
+
+int32 SpaceIndex(const FMapData& Map, FIntVector Space)
+{
+    return (Space.Z * Map.Height + Space.Y) * Map.Width + Space.X;
+}
+
+FIntVector SpaceAt(const FMapData& Map, int32 Index)
+{
+    return {Index % Map.Width, (Index / Map.Width) % Map.Height, Index / (Map.Width * Map.Height)};
+}
+
+void SerializeUpperVisibility(FArchive& Ar, const FMapData& Map, TArray<FIntVector>& VisibleUpperSpaces)
+{
+    // At maximum dimensions this costs 5.5 KiB, even when every upper cell is visible.
+    const int32 Area = Map.Width * Map.Height;
+    const int32 BitCount = Area * FMapData::MaxLevel;
+    TArray<uint8> Bytes;
+    Bytes.SetNumZeroed((BitCount + 7) / 8);
+    if (Ar.IsSaving())
+    {
+        for (FIntVector Space : VisibleUpperSpaces)
+        {
+            if (Space.Z == 0 || !Map.ContainsSpace(Space))
+            {
+                Ar.SetError();
+                return;
+            }
+            const int32 Index = SpaceIndex(Map, Space) - Area;
+            const uint8 Bit = uint8(1 << (Index % 8));
+            if ((Bytes[Index / 8] & Bit) != 0)
+            {
+                Ar.SetError();
+                return;
+            }
+            Bytes[Index / 8] |= Bit;
+        }
+    }
+    Ar.Serialize(Bytes.GetData(), Bytes.Num());
+    if (Ar.IsError() || Ar.IsSaving()) return;
+
+    if (BitCount % 8 && (Bytes.Last() >> (BitCount % 8)) != 0)
+    {
+        Ar.SetError();
+        return;
+    }
+    for (int32 Index = 0; Index < BitCount; ++Index)
+        if ((Bytes[Index / 8] & (1 << (Index % 8))) != 0)
+            VisibleUpperSpaces.Add(SpaceAt(Map, Index + Area));
+}
+
+class FSpatialVisibility
+{
+public:
+    explicit FSpatialVisibility(const FTabletopPlayerSnapshot& Snapshot)
+        : bFiltered(Snapshot.Map.bVision && Snapshot.Map.Presentation == EMapPresentation::Spatial)
+    {
+        if (!bFiltered) return;
+        Visible.Reserve(Snapshot.VisibleCells.Num() + Snapshot.VisibleUpperSpaces.Num());
+        for (FIntPoint Cell : Snapshot.VisibleCells) Visible.Add({Cell.X, Cell.Y, 0});
+        for (FIntVector Space : Snapshot.VisibleUpperSpaces) Visible.Add(Space);
+    }
+
+    bool Includes(FIntVector Space) const { return !bFiltered || Visible.Contains(Space); }
+
+private:
+    TSet<FIntVector> Visible;
+    bool bFiltered;
+};
+
+void SerializeSpatialCells(FArchive& Ar, FMapData& Map, const FSpatialVisibility& Visibility)
+{
+    TArray<uint16> Indices;
+    if (Ar.IsSaving())
+    {
+        Indices.Reserve(Map.SpatialCells.Num());
+        for (const auto& Entry : Map.SpatialCells)
+        {
+            if (!Map.ContainsSpace(Entry.Key))
+            {
+                Ar.SetError();
+                return;
+            }
+            Indices.Add(uint16(SpaceIndex(Map, Entry.Key)));
+        }
+        Indices.Sort();
+    }
+
+    int32 Count = Indices.Num();
+    Ar << Count;
+    if (Ar.IsError() || Count < 0 || Count > FMapData::MaxSpatialTiles)
+    {
+        Ar.SetError();
+        return;
+    }
+
+    int32 Last = INDEX_NONE;
+    const int32 Volume = Map.Width * Map.Height * (FMapData::MaxLevel + 1);
+    for (int32 Index = 0; Index < Count && !Ar.IsError(); ++Index)
+    {
+        uint16 Key = Ar.IsSaving() ? Indices[Index] : 0;
+        Ar << Key;
+        if (Ar.IsError() || int32(Key) <= Last || int32(Key) >= Volume)
+        {
+            Ar.SetError();
+            return;
+        }
+        Last = Key;
+
+        const FIntVector Space = SpaceAt(Map, Key);
+        FSpatialCell Cell = Ar.IsSaving() ? Map.SpatialCells.FindChecked(Space) : FSpatialCell();
+        uint8 Tile = uint8(Cell.Tile);
+        Ar << Tile;
+        Cell.Tile = ESpatialTile(Tile);
+        SerializeTerrainCell(Ar, Cell.Terrain);
+        const bool bGroundStairs = Space.Z == 0 && Cell.Tile == ESpatialTile::Stairs && Cell.Terrain.IsEmpty()
+            && !Map.Walls.Contains({Space.X, Space.Y});
+        if (Ar.IsError() || !Cell.IsValid() || Cell.IsEmpty() || !Visibility.Includes(Space)
+            || (Space.Z == 0 && !bGroundStairs))
+        {
+            Ar.SetError();
+            return;
+        }
+        if (Ar.IsLoading()) Map.SpatialCells.Add(Space, Cell);
     }
 }
 
@@ -247,7 +404,7 @@ void SerializeSnapshot(FArchive& Ar, FTabletopPlayerSnapshot& Snapshot)
     Ar << Map.Id << Map.Name << Map.Width << Map.Height << Grid << Presentation << Map.UnitsPerCell << Map.GridOpacity;
     Ar << Map.bVision << Map.bDarkness << Map.bLimitMovement << Map.MovementLimit << Map.bCombat << Map.Round << Map.TurnIndex;
     if (Ar.IsError() || Map.Id < 1 || Snapshot.Player.Id < 1 || Grid > uint8(EGrid::Hex)
-        || Presentation > uint8(EMapPresentation::Diorama) || Map.Width < 4 || Map.Width > 64 || Map.Height < 4 || Map.Height > 64)
+        || Presentation > uint8(EMapPresentation::Spatial) || Map.Width < 4 || Map.Width > 64 || Map.Height < 4 || Map.Height > 64)
     {
         Ar.SetError();
         return;
@@ -274,6 +431,13 @@ void SerializeSnapshot(FArchive& Ar, FTabletopPlayerSnapshot& Snapshot)
     if (Ar.IsLoading()) for (FIntPoint Cell : Walls) Map.Walls.Add(Cell);
     SerializeArray(Ar, Snapshot.VisibleCells, Map.Width * Map.Height, SerializeCell);
     SerializeTerrain(Ar, Map, Snapshot.VisibleCells);
+    const bool bSpatial = Map.Presentation == EMapPresentation::Spatial;
+    if (bSpatial && Map.bVision) SerializeUpperVisibility(Ar, Map, Snapshot.VisibleUpperSpaces);
+    else if (!Snapshot.VisibleUpperSpaces.IsEmpty()) Ar.SetError();
+    if (!bSpatial && !Map.SpatialCells.IsEmpty()) Ar.SetError();
+    if (Ar.IsError()) return;
+    const FSpatialVisibility Visibility(Snapshot);
+    if (bSpatial) SerializeSpatialCells(Ar, Map, Visibility);
     SerializeArray(Ar, Map.Lights, 32, [&](FMapLight& Light)
     {
         SerializeCell(Light.Cell);
@@ -287,7 +451,19 @@ void SerializeSnapshot(FArchive& Ar, FTabletopPlayerSnapshot& Snapshot)
         if (Link.Url.Len() > 2048 || !(Link.Url.StartsWith(TEXT("https://")) || Link.Url.StartsWith(TEXT("http://")))) Ar.SetError();
         Link.bPlayerVisible = true;
     });
-    SerializeArray(Ar, Snapshot.Tokens, 512, [&](FToken& Token) { SerializeToken(Ar, Token, Snapshot.Player.Id, Map.Id); });
+    TSet<FIntVector> OccupiedSpaces;
+    SerializeArray(Ar, Snapshot.Tokens, 512, [&](FToken& Token)
+    {
+        SerializeToken(Ar, Token, Snapshot.Player.Id, Map);
+        if (Ar.IsError() || !bSpatial) return;
+
+        const FIntVector Space = Token.Space();
+        bool bAlreadyOccupied = false;
+        OccupiedSpaces.Add(Space, &bAlreadyOccupied);
+        if (bAlreadyOccupied || !Map.ContainsSpace(Space) || Map.HasSpaceWall(Space) || !Visibility.Includes(Space)
+            || (Token.Travel == ETokenTravel::Grounded && !Map.HasFloor(Space)))
+            Ar.SetError();
+    });
     SerializeMiniatures(Ar, Snapshot);
     SerializeArray(Ar, Snapshot.Macros, 64, [&](FTabletopScript& Macro)
     {

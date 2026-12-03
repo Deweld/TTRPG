@@ -20,6 +20,7 @@ struct FBoardPaintBatch
 }
 int32 STabletopMap::OnPaint(const FPaintArgs&,const FGeometry& G,const FSlateRect&,FSlateWindowElementList& Out,int32 Layer,const FWidgetStyle&,bool) const
 {
+    if(IsSpatialMap()) return PaintSpatialBoard(G,Out,Layer);
     const FMapData& M=Model->Map();
     const FTabletopBoardProjection Projection=BoardProjection(G);
     const double S=Projection.CellSize();

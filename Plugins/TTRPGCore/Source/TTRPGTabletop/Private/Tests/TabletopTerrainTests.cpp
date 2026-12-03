@@ -129,9 +129,25 @@ bool FTabletopTerrainStartersTest::RunTest(const FString&)
     if(!TestTrue(TEXT("The second starter is an independent map"),Hall!=INDEX_NONE && Hall!=River)) return false;
     TestTrue(TEXT("The hall combines terrain, arch and sight-blocking walls"),Board.Map().Terrain.FindRef({9,11}).Piece==ETerrainPiece::Arch
         && Board.Map().Terrain.FindRef({9,2}).Surface==ETerrainSurface::Lava && Board.Map().Walls.Contains({1,2}));
+
+    const int32 Sky=Board.AddTerrainStarter(ETerrainStarter::Skybridge);
+    if(!TestTrue(TEXT("Skybridge is an independent 3D map"),Sky!=INDEX_NONE && Sky!=River && Sky!=Hall)) return false;
+    FToken Hiker;
+    Hiker.MapId=Sky;
+    Hiker.Cell={6,7};
+    TestTrue(TEXT("Stairs reach the raised bridge"),Board.Map().Presentation==EMapPresentation::Spatial
+        && Board.SpatialPathDistance(Hiker,{10,7,2})>0.f);
+    FToken Flyer=Hiker;
+    Flyer.Cell={9,6};
+    Flyer.Level=1;
+    Flyer.Travel=ETokenTravel::Flying;
+    TestEqual(TEXT("A token can fly below the bridge"),Board.SpatialPathDistance(Flyer,{11,6,1}),2.f*Board.Map().UnitsPerCell);
+
     FBoardModel Reloaded;
     TestTrue(TEXT("Starter maps survive save and reload"),Reloaded.LoadJson(Board.ToJson()));
-    TestNotNull(TEXT("Both maps are retained"),Reloaded.FindMap(River));
+    TestNotNull(TEXT("The river map is retained"),Reloaded.FindMap(River));
+    TestNotNull(TEXT("The hall map is retained"),Reloaded.FindMap(Hall));
+    TestNotNull(TEXT("The spatial map is retained"),Reloaded.FindMap(Sky));
     TestTrue(TEXT("The original map has not been painted"),Reloaded.FindMap(1)->Terrain.IsEmpty());
     return true;
 }

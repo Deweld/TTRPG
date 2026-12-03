@@ -62,7 +62,7 @@ bool FBoardModel::PaintTerrain(const TSet<FIntPoint>& Cells, const FTerrainBrush
 {
     if (!CanEditMap() || !Brush.IsValid() || Cells.Num() > Map().Width * Map().Height) return false;
 
-    FLayoutEdit Edit;
+    TArray<FLayoutCellChange> Edit;
     Edit.Reserve(Cells.Num());
     for (FIntPoint Cell : Cells)
     {

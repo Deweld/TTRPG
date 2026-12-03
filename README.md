@@ -69,6 +69,10 @@ with a brush or rectangle. River Crossing and Ruined Hall provide editable
 Diorama starters. Token Edit imports static STL and OBJ miniatures into a local
 library for use on character tokens.
 
+Choose **3D Space** to build stacked floors and stairs, orbit the board, and
+run encounters with flying or floating tokens. **Skybridge (3D)** is an editable
+starter with a raised crossing and open air underneath.
+
 The prototype has multiple square/hex maps, player assignments, image backgrounds,
 wall-blocked sight/lights, map duplication/deletion, movement budgets, initiative
 and DM-reviewed forced moves. Token defaults and instance attributes support

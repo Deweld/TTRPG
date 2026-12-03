@@ -153,3 +153,23 @@ miniature reloaded after restart. A second Unreal instance with a clean local
 library joined on loopback and displayed the terrain, bridge and imported model.
 The original campaign save was checked separately. Different-machine and
 packaged builds remain outside this verification.
+
+## 3D maps and flight
+
+Verified December 2, 2026 on the connected UE 5.8.3 Win64 Development host.
+The build succeeded and all 61 `TTRPG.*` tests passed with zero failures,
+warnings, or skipped tests. Coverage includes stacked layout editing,
+three-axis movement and sight, stale movement approvals, save and map package
+round trips, filtered guest snapshots, and level-aware camera picking. The
+report is `Saved/TTRPGAutomation/651419522376459f89c83e3d20165426/index.json`.
+
+In the standalone game, the DM switched Watchtower to 3D Space, painted an
+upper floor rectangle, orbited the view, and raised and landed a flying token.
+Skybridge loaded with a raised crossing. Hide above exposed its lower level
+while a floating crate stayed at level 1. A second instance joined Watchtower
+as Mira over loopback, received the authored upper floor, and used Rise to
+reach level 1. Native testing reproduced and corrected a crash in the tile
+preview. The original campaign save's SHA-256 matched before and after.
+
+Different-machine LAN play, packaged builds, and performance at the maximum
+3D layout size were outside this verification.

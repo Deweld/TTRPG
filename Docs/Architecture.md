@@ -127,8 +127,9 @@ PNG/JPEG import.
 Build gestures collect a preview through the Slate map input adapter and submit
 one bounded layout change on release. `TabletopLayout.cpp` owns wall/light deltas
 and undo/redo. `STabletopMapPaint.cpp` owns the procedural board renderer.
-`TabletopBoardProjection` maps the same board coordinates to either Tactical
-or Diorama and maps cursor positions back to the board, including zoom anchoring.
+`TabletopBoardProjection` maps board coordinates to Tactical, Diorama, or
+an orbiting orthographic 3D view. It maps cursor positions onto the active
+level and anchors zoom under the cursor.
 Presentation travels in session saves, portable packages, and guest snapshots.
 Play uses the same authoritative board and adds its own workspace and macro
 shortcuts.
@@ -144,6 +145,16 @@ them, and stores normalized geometry under a managed asset ID. Token records car
 that ID. The snapshot adapter sends a bounded subset of geometry for visible
 attached tokens. The client has a session-only registry and uses the built-in
 model when an ID cannot be resolved.
+
+`TabletopSpatial` owns grid pathfinding and line of sight in three dimensions.
+Spatial maps keep sparse upper-level geometry alongside the original ground
+plane. Token coordinates include a level, and token movement carries a travel
+mode. All moves, including friend requests and approved forced movement, use the
+host model to check destination, travel, clearance and budget. Spatial geometry
+and terrain edits use the same layout history as ground edits. Session and map
+package readers default missing spatial fields to their legacy ground values.
+The friend wire protocol carries only the spatial cells and tokens visible to
+the authenticated player.
 
 ## Restricted script runtime
 

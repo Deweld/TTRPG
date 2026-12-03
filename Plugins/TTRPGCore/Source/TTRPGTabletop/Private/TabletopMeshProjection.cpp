@@ -19,7 +19,8 @@ void SortFaces(TArray<FProjectedSceneFace>& Faces)
 FTabletopMeshProjection::FTabletopMeshProjection(const FTabletopBoardProjection& Projection)
     : East((Projection.ToScreen(FVector2D(1,0))-Projection.ToScreen(FVector2D::ZeroVector))/Projection.CellSize()),
       South((Projection.ToScreen(FVector2D(0,1))-Projection.ToScreen(FVector2D::ZeroVector))/Projection.CellSize()),
-      Lift(Projection.IsDiorama()?HeightScale:0.f)
+      Lift(Projection.VerticalLift()),
+      DepthAxis(Projection.Depth(FVector2D(1,0),0),Projection.Depth(FVector2D(0,1),0),Projection.Depth(FVector2D::ZeroVector,1))
 {
 }
 
@@ -33,7 +34,7 @@ void FTabletopMeshProjection::AddFace(TArray<FProjectedSceneFace>& Faces,FVector
     const FVector3f Normal=FVector3f::CrossProduct(B-A,C-A).GetSafeNormal();
     const FVector3f Sun(-.48f,-.31f,.82f);
     const float Shade=.47f+.53f*FMath::Abs(FVector3f::DotProduct(Normal,Sun));
-    const float Depth=P.Y+Q.Y+R.Y+(A.Z+B.Z+C.Z)*(Lift>0?1.10f:1.f);
+    const float Depth=FVector3f::DotProduct(DepthAxis,(A+B+C)/3.f);
     Faces.Add({{P,Q,R},(Material*Shade).CopyWithNewOpacity(1.f),Depth});
 }
 

@@ -19,16 +19,26 @@ bool STabletopView::IsFriendHost() const
     return Controller.IsValid() && Controller->IsFriendHost();
 }
 
-void STabletopView::MoveToken(int32 TokenId, FIntPoint Cell)
+void STabletopView::MoveToken(int32 TokenId, FIntVector Position)
 {
-    if (IsFriendClient()) Controller->SendFriendMove(TokenId, Cell);
-    else Model->Move(TokenId, Cell);
+    if(Map->IsSpatialMap())
+    {
+        if(IsFriendClient()) Controller->SendFriendMoveSpatial(TokenId,Position);
+        else Model->MoveSpatial(TokenId,Position);
+    }
+    else if(IsFriendClient()) Controller->SendFriendMove(TokenId,{Position.X,Position.Y});
+    else Model->Move(TokenId,{Position.X,Position.Y});
 }
 
-void STabletopView::RequestForcedMove(int32 TokenId, FIntPoint Cell)
+void STabletopView::RequestForcedMove(int32 TokenId, FIntVector Position)
 {
-    if (IsFriendClient()) Controller->SendFriendForcedMove(TokenId, Cell);
-    else Model->RequestForcedMove(TokenId, Cell);
+    if(Map->IsSpatialMap())
+    {
+        if(IsFriendClient()) Controller->SendFriendForcedMoveSpatial(TokenId,Position);
+        else Model->RequestForcedMoveSpatial(TokenId,Position);
+    }
+    else if(IsFriendClient()) Controller->SendFriendForcedMove(TokenId,{Position.X,Position.Y});
+    else Model->RequestForcedMove(TokenId,{Position.X,Position.Y});
 }
 
 void STabletopView::RunMacro(int32 ScriptId)
@@ -145,6 +155,12 @@ TSharedRef<SWidget> STabletopView::PlayBar()
 
 FReply STabletopView::OnKeyDown(const FGeometry&, const FKeyEvent& Event)
 {
+    if(Map->IsSpatialMap() && Model->HasEnteredSession() && Event.IsAltDown()
+        && (Event.GetKey()==EKeys::PageUp || Event.GetKey()==EKeys::PageDown))
+    {
+        if(!Event.IsRepeat()) MoveSelectedAltitude(Event.GetKey()==EKeys::PageUp?1:-1);
+        return FReply::Handled();
+    }
     if (!Model->HasEnteredSession() || Model->Workspace != EWorkspace::Gameplay || !Event.IsControlDown()
         || Event.IsAltDown() || Event.IsShiftDown()) return FReply::Unhandled();
 

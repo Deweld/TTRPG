@@ -174,7 +174,7 @@ independent of movement, campaign state, and scripting.
 
 Open decisions include the first third-party map adapter, managed distribution of
 background art to guests, Internet lobby/relay and account identity, offline
-review integration, true 3D scene authoring and VR.
+review integration, and VR.
 
 ## Terrain kit and character miniatures
 
@@ -193,7 +193,26 @@ can carry simplified geometry for visible models. Tactical uses clear token
 markers. Map packages carry terrain layout and optional artwork, while token
 miniatures stay attached to their session records.
 
-Terrain visuals leave gameplay movement and sight rules with the existing wall
-and light tools. Multi-level traversal, stairs as navigation, automatic terrain
-effects, textured and animated character imports, and free-camera 3D scene
-authoring are open product decisions.
+Terrain palette pieces are decorative. Automatic terrain effects and textured
+or animated character imports remain open.
+
+## 3D maps and flight
+
+The owner asked for flight, floating objects, and maps that play across all
+three axes. **3D Space** opts a map into grid-based elevation. A square or hex
+map has 12 levels numbered 0–11 with a shared map scale and space for up to
+8,192 authored tile records. Build can paint floors, walls and stairs by level,
+decorate the upper floors with the existing palette, and orbit or cut away the
+view to reach interior spaces. Level 0 uses the existing ground plane.
+
+The DM sets each token's movement to Grounded, Flying, or Floating. Grounded
+tokens need floor support and use stairs to change levels. Both air modes can
+end a move in open air, use the same path and movement budget rules, and are
+available to props. Leaving 3D Space requires tokens at ground level and removal
+of the 3D tiles. Ground-level tokens return to Grounded when the mode changes.
+Player transfers between maps start on the destination ground.
+
+Session saves, map layout packages, and visibility-filtered friend play carry
+the spatial data. Wayfarer still uses a discrete grid for play. Continuous
+physics, navigation on arbitrary imported scene geometry, and separate rules
+for flying and floating are open.

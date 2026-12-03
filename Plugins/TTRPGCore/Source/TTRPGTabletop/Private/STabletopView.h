@@ -12,7 +12,7 @@ class SVerticalBox;
 class ATabletopPlayerController;
 namespace TTRPG::Tabletop { class FTabletopBoardProjection; }
 
-DECLARE_DELEGATE_TwoParams(FOnTabletopMove, int32, FIntPoint);
+DECLARE_DELEGATE_TwoParams(FOnTabletopMove, int32, FIntVector);
 
 class STabletopMap : public SLeafWidget
 {
@@ -37,6 +37,12 @@ public:
     int32 ZoomPercent() const { return FMath::RoundToInt(Zoom * 100); }
     bool LoadBackground();
     bool ImportBackground(const FString& Path);
+    bool IsSpatialMap() const;
+    int32 FocusLevel() const { return IsSpatialMap() ? SpatialLevel : 0; }
+    void SetFocusLevel(int32 Level);
+    void OrbitBy(double YawDelta, double PitchDelta);
+    bool bCutAbove = false;
+    TTRPG::Tabletop::ESpatialTile SpatialBrush = TTRPG::Tabletop::ESpatialTile::Floor;
     float LightRange = 30;
     TTRPG::Tabletop::FTerrainBrush TerrainBrush;
 private:
@@ -44,12 +50,15 @@ private:
     FOnTabletopMove ForcedMoveRequested;
     TTRPG::Tabletop::FTabletopBoardProjection BoardProjection(const FGeometry&) const;
     FIntPoint CellAt(const FGeometry&, FVector2D Local) const;
+    FIntPoint CellAtLevel(const FGeometry&, FVector2D Local, int32 Level) const;
     const TTRPG::Tabletop::FToken* PickToken(const FGeometry&, FVector2D Local, FIntPoint Cell) const;
     void ApplyTool(FIntPoint Cell);
     bool HasActiveLayoutGesture() const;
+    bool IsSpatialGesture() const;
     void UpdateLayoutPreview(FIntPoint Cell);
     void ClearPointerGesture();
-    void RequestTokenMove(int32 Id, FIntPoint Destination);
+    void RequestTokenMove(int32 Id, FIntVector Destination);
+    int32 PaintSpatialBoard(const FGeometry&, FSlateWindowElementList&, int32 Layer) const;
     TSharedPtr<TTRPG::Tabletop::FBoardModel> Model;
     FSimpleDelegate Changed;
     FVector2D Pan = FVector2D::ZeroVector;
@@ -59,10 +68,18 @@ private:
     FIntPoint BrushAnchor{-1, -1};
     FIntPoint LastBrush{-1, -1};
     TSet<FIntPoint> LayoutPreview;
+    TSet<FIntVector> SpatialPreview;
     TTRPG::Tabletop::FTerrainBrush LayoutTerrainBrush;
+    TTRPG::Tabletop::ESpatialTile LayoutSpatialBrush = TTRPG::Tabletop::ESpatialTile::Floor;
     TTRPG::Tabletop::ETool LayoutGestureTool = TTRPG::Tabletop::ETool::Select;
     int32 LayoutGestureMapId = INDEX_NONE;
     int32 DragId = INDEX_NONE;
+    int32 DragLevel = 0;
+    int32 SpatialLevel = 0;
+    int32 LayoutLevel = 0;
+    double OrbitYaw = 25.;
+    double OrbitPitch = 46.;
+    bool bOrbiting = false;
     float Zoom = 1.f;
     FKey CaptureButton;
     TStrongObjectPtr<UTexture2D> BackgroundTexture;
@@ -82,8 +99,12 @@ private:
     virtual FReply OnKeyDown(const FGeometry&, const FKeyEvent&) override;
     bool IsFriendClient() const;
     bool IsFriendHost() const;
-    void MoveToken(int32 TokenId, FIntPoint Cell);
-    void RequestForcedMove(int32 TokenId, FIntPoint Cell);
+    void MoveToken(int32 TokenId, FIntVector Position);
+    void RequestForcedMove(int32 TokenId, FIntVector Position);
+    void MoveSelectedAltitude(int32 Delta, bool bLand = false);
+    TSharedRef<SWidget> SpatialControlBar();
+    TSharedRef<SWidget> SpatialToolsPanel();
+    TSharedRef<SWidget> TokenTravelPanel();
     void RunMacro(int32 ScriptId);
     void RollDice(int32 Sides);
     void RenameSelected(const FString& Name);

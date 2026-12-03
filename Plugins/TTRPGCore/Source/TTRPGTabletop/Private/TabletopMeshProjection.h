@@ -31,5 +31,6 @@ private:
     FVector2f East;
     FVector2f South;
     float Lift;
+    FVector3f DepthAxis;
 };
 }

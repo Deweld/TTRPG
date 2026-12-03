@@ -138,7 +138,7 @@ bool FTabletopMapPackageRejectionTest::RunTest(const FString&)
     Reject(TEXT("Session save cannot be imported as a map"), Original);
     Reject(TEXT("Unsupported version rejected"), ValidJson.Replace(TEXT("\"version\":1"), TEXT("\"version\":2")));
     Reject(TEXT("Repeated version rejected"), ValidJson.Replace(TEXT("\"version\":1"), TEXT("\"version\":1,\"VERSION\":1")));
-    Reject(TEXT("Out-of-range presentation rejected"), ValidJson.Replace(TEXT("\"presentation\":0"), TEXT("\"presentation\":2")));
+    Reject(TEXT("Out-of-range presentation rejected"), ValidJson.Replace(TEXT("\"presentation\":0"), TEXT("\"presentation\":3")));
     Reject(TEXT("String presentation rejected"), ValidJson.Replace(TEXT("\"presentation\":0"), TEXT("\"presentation\":\"1\"")));
     Reject(TEXT("Malformed embedded image rejected"), ValidJson.LeftChop(1) + TEXT(",\"background\":\"AAAA\"}"));
 
