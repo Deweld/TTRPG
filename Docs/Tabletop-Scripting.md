@@ -45,8 +45,9 @@ player-callable macros are visible to eligible players, so those macros must not
 contain private DM information.
 
 The local DM session acts as the prototype's host. A standalone **Player** entry
-cannot execute DM automatic triggers. Connecting this behavior to a real DM host
-and authenticated player identities remains part of multiplayer development.
+does not execute DM automatic triggers. A friend session runs callable macros and
+automatic events on the DM's instance. The invoking guest receives successful
+output privately. Script source stays on the host.
 
 ## Globals and snapshots
 
@@ -68,11 +69,10 @@ For example, `token(1).hp` and `token(1).attrs.hp` read the same starting HP.
 Map fields are `id`, `name`, `width`, `height`, `scale`, `round`, and `combat`
 (`1` for combat, `0` otherwise). Positions use zero-based grid coordinates.
 
-A player receives only visible tokens on the current map and their public numeric
-attributes/statuses. Sheet notes, hidden tokens, other maps, scripts, image paths,
-and DM logs are absent. The current custom-attribute editor defines public numeric
-attributes; there is no private custom-attribute flag yet. DM snapshots include
-all tokens on the active map.
+A player receives visible tokens on the current map with built-in numeric fields
+and condition labels. Custom attributes and ownership details are available for
+their own tokens. Sheet notes, hidden tokens, other maps, scripts, image paths,
+and DM logs are absent from Lua. DM snapshots include all tokens on the active map.
 
 Snapshots are immutable and represent the start of the run. Queued edits do not
 change later reads within that run. Use local variables to calculate a sequence

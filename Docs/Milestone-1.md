@@ -65,3 +65,12 @@ runtime accepts a role-filtered local context; it does not supply session
 identity. The two-instance acceptance scenario and its outstanding checklist
 remain unchanged. See [prototype controls](Tabletop-Prototype.md),
 [scripting](Tabletop-Scripting.md) and [recorded validation](Validation.md).
+
+## Build, Play and direct friends iteration
+
+Build and Play have dedicated layouts, with batch wall editing, layout undo/redo,
+portable map packages and gameplay dice/macro controls. A direct listen host can
+bind guests to existing participants with invites and send filtered snapshots.
+Live movement, sheet changes and Lua macro calls recheck the guest's authority on
+the host. Offline draft submission, persistent decisions, and the complete
+Milestone 1 scenario remain open.

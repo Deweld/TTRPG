@@ -1,4 +1,5 @@
 #include "STabletopView.h"
+#include "TabletopGameMode.h"
 #include "HAL/PlatformProcess.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
@@ -12,7 +13,8 @@
 using namespace TTRPG::Tabletop;
 namespace
 {
-const FLinearColor Back(.018f,.025f,.034f),PanelColor(.033f,.044f,.056f),InkColor(.83f,.86f,.87f),Accent(.12f,.70f,.59f);
+const FLinearColor Back(.018f,.024f,.031f), PanelColor(.039f,.049f,.058f), InkColor(.86f,.88f,.89f);
+const FLinearColor BuildAccent(.42f,.27f,.11f), PlayAccent(.11f,.27f,.40f), BuildPanel(.071f,.052f,.033f);
 const FSlateBrush* White(){return FCoreStyle::Get().GetBrush(TEXT("WhiteBrush"));}
 FSlateFontInfo Font(int32 N,bool Bold=false){return FCoreStyle::GetDefaultFontStyle(Bold?TEXT("Bold"):TEXT("Regular"),N);}
 }
@@ -27,9 +29,10 @@ void STabletopView::Tick(const FGeometry& G,double Time,float Delta)
     SCompoundWidget::Tick(G,Time,Delta);
     if(SeenRevision!=Model->Revision){SeenRevision=Model->Revision;Refresh();}
 }
-void STabletopView::Enter(ERole Role)
+void STabletopView::Enter(ERole Role, int32 PlayerId)
 {
-    if(Model->EnterSession(Role,EntryPlayer))
+    if(IsFriendClient()) return;
+    if(Model->EnterSession(Role,PlayerId))
     {
         if(Role==ERole::DM)LoadMap();
         LeftPage=3;RightPage=0;NewScript();Map->LoadBackground();Map->ResetView();Refresh();
@@ -38,7 +41,8 @@ void STabletopView::Enter(ERole Role)
 void STabletopView::Workspace(EWorkspace Value)
 {
     if(!Model->SetWorkspace(Value))return;
-    LeftPage=Value==EWorkspace::Gameplay?3:Value==EWorkspace::TokenEdit?1:0;
+    LeftPage=Value==EWorkspace::Gameplay?3:1;
+    if(Value==EWorkspace::MapEditor) BuildInspectorPage=0;
     RightPage=Value==EWorkspace::TokenEdit?3:0;DeleteMapId=INDEX_NONE;
     if(ScriptDraft.MapId!=Model->ActiveMapId || ScriptDraft.Name.IsEmpty())NewScript();Refresh();
 }
@@ -57,24 +61,30 @@ void STabletopView::SaveScriptDraft(bool Run)
 TSharedRef<SWidget> STabletopView::EntryPanel()
 {
     return SNew(SBorder).BorderImage(White()).BorderBackgroundColor(Back).HAlign(HAlign_Center).VAlign(VAlign_Center)
-    [SNew(SBox).WidthOverride(650)[SNew(SBorder).BorderImage(White()).BorderBackgroundColor(PanelColor).Padding(36)
+    [SNew(SBox).WidthOverride(760)[SNew(SBorder).BorderImage(White()).BorderBackgroundColor(PanelColor).Padding(32)
     [SNew(SVerticalBox)
-        +SVerticalBox::Slot().AutoHeight()[Label(TEXT("WAYFARER"),32)]
-        +SVerticalBox::Slot().AutoHeight().Padding(0,12)[Label(TEXT("Choose how you enter this session"),20)]
-        +SVerticalBox::Slot().AutoHeight().Padding(0,4)[Label(TEXT("DMs build maps, run encounters, and preview a player's view. Players use their characters, sheets, and macros."),13)]
-        +SVerticalBox::Slot().AutoHeight().Padding(0,24,0,8)[Action(TEXT("Enter as DM"),[this](){Enter(ERole::DM);})]
-        +SVerticalBox::Slot().AutoHeight().Padding(0,8)[Label(TEXT("PLAYER CHARACTER"),11)]
-        +SVerticalBox::Slot().AutoHeight()[SNew(SHorizontalBox)
-            +SHorizontalBox::Slot().FillWidth(1).Padding(0,0,4,0)[Action(TEXT("Mira"),[this](){EntryPlayer=1;})]
-            +SHorizontalBox::Slot().FillWidth(1).Padding(4,0,0,0)[Action(TEXT("Rowan"),[this](){EntryPlayer=2;})]]
-        +SVerticalBox::Slot().AutoHeight().Padding(0,8)[LiveText([this](){return EntryPlayer==1?TEXT("Selected: Mira's player"):TEXT("Selected: Rowan's player");})]
-        +SVerticalBox::Slot().AutoHeight()[Action(TEXT("Enter as Player"),[this](){Enter(ERole::Player);})]
-        +SVerticalBox::Slot().AutoHeight().Padding(0,24,0,0)[Label(TEXT("Local prototype session. Player entry stays player-only. DM entry restores your saved session when available."),11)]
+        +SVerticalBox::Slot().AutoHeight()[Label(TEXT("Wayfarer"),32)]
+        +SVerticalBox::Slot().AutoHeight().Padding(0,16,0,0)[SNew(SHorizontalBox)
+            +SHorizontalBox::Slot().FillWidth(1).Padding(0,0,20,0)[SNew(SVerticalBox).IsEnabled_Lambda([this](){return !IsFriendClient();})
+                +SVerticalBox::Slot().AutoHeight()[Label(TEXT("LOCAL TABLE"),15)]
+                +SVerticalBox::Slot().AutoHeight().Padding(0,8)[Action(TEXT("Open as DM"),[this](){Enter(ERole::DM);})]
+                +SVerticalBox::Slot().AutoHeight().Padding(0,8,0,4)[Label(TEXT("Try a sample character"))]
+                +SVerticalBox::Slot().AutoHeight()[SNew(SHorizontalBox)
+                    +SHorizontalBox::Slot().FillWidth(1).Padding(0,0,4,0)[Action(TEXT("Mira"),[this](){Enter(ERole::Player,1);})]
+                    +SHorizontalBox::Slot().FillWidth(1).Padding(4,0,0,0)[Action(TEXT("Rowan"),[this](){Enter(ERole::Player,2);})]]
+                +SVerticalBox::Slot().AutoHeight().Padding(0,10)[Label(TEXT("To host for friends, open as DM and choose Friends."))]]
+            +SHorizontalBox::Slot().FillWidth(1).Padding(20,0,0,0)[SNew(SVerticalBox)
+                +SVerticalBox::Slot().AutoHeight()[Label(TEXT("JOIN A FRIEND"),15)]
+                +SVerticalBox::Slot().AutoHeight()[Field(TEXT("Host address"),[this](){return FriendAddress;},[this](FString V){FriendAddress=V.TrimStartAndEnd();})]
+                +SVerticalBox::Slot().AutoHeight()[Field(TEXT("Player invite"),[this](){return FriendInvite;},[this](FString V){FriendInvite=V.TrimStartAndEnd();})]
+                +SVerticalBox::Slot().AutoHeight().Padding(0,8)[Guard(Action(TEXT("Join table"),[this](){Controller->JoinFriendSession(FriendAddress,FriendInvite);}),[this](){return Controller.IsValid() && !IsFriendClient();})]
+                +SVerticalBox::Slot().AutoHeight()[SNew(SBox).Visibility_Lambda([this](){return IsFriendClient()?EVisibility::Visible:EVisibility::Collapsed;})
+                    [Action(TEXT("Back to local table"),[this](){Controller->LeaveFriendSession();})]]
+                +SVerticalBox::Slot().AutoHeight()[LiveText([this](){return Controller.IsValid()?Controller->FriendStatus():FString();})]]]
     ]]];
 }
 TSharedRef<SWidget> STabletopView::GameplayPanel()
 {
-    auto DM=[this](){return Model->IsDM();};
     return SNew(SVerticalBox)
     +SVerticalBox::Slot().AutoHeight()[Label(TEXT("GAME PLAY"),15)]
     +SVerticalBox::Slot().AutoHeight().Padding(0,8)[LiveText([this](){return Model->Map().bCombat?TEXT("COMBAT / turns and movement budgets"):TEXT("PLAY / free exploration");},13)]
@@ -82,16 +92,20 @@ TSharedRef<SWidget> STabletopView::GameplayPanel()
         [Check(TEXT("Lock map editing"),[this](){return Model->bMapEditingLocked;},[this](bool V){Model->SetMapEditingLocked(V);Refresh();})]]
     +SVerticalBox::Slot().AutoHeight().Padding(0,14,0,4)[Label(TEXT("MACROS"),12)]
     +SVerticalBox::Slot().AutoHeight()[SAssignNew(MacroList,SVerticalBox)]
-    +SVerticalBox::Slot().AutoHeight().Padding(0,5)[Action(TEXT("Open Script workspace"),[this](){Workspace(EWorkspace::Script);})]
+    +SVerticalBox::Slot().AutoHeight().Padding(0,5)[SNew(SBox).Visibility_Lambda([this](){return IsFriendClient()?EVisibility::Collapsed:EVisibility::Visible;})
+        [Action(TEXT("Open Script workspace"),[this](){Workspace(EWorkspace::Script);})]]
     +SVerticalBox::Slot().AutoHeight().Padding(0,14,0,4)[Label(TEXT("LINKS"),12)]
     +SVerticalBox::Slot().AutoHeight()[SAssignNew(LinkList,SVerticalBox)]
     +SVerticalBox::Slot().AutoHeight()[SNew(SVerticalBox).Visibility_Lambda([this](){return Model->IsDM()?EVisibility::Visible:EVisibility::Collapsed;})
         +SVerticalBox::Slot().AutoHeight()[Field(TEXT("Link label"),[this](){return LinkName;},[this](FString V){LinkName=V;})]
         +SVerticalBox::Slot().AutoHeight()[Field(TEXT("Website URL"),[this](){return LinkUrl;},[this](FString V){LinkUrl=V;})]
         +SVerticalBox::Slot().AutoHeight().Padding(0,6)[Check(TEXT("Visible to players"),[this](){return bLinkPlayerVisible;},[this](bool V){bLinkPlayerVisible=V;})]
-        +SVerticalBox::Slot().AutoHeight()[Action(TEXT("Add link"),[this](){if(Model->AddMapLink(LinkName,LinkUrl,bLinkPlayerVisible)){LinkName.Empty();Refresh();}})]
-        +SVerticalBox::Slot().AutoHeight().Padding(0,16,0,4)[Label(TEXT("TRIGGER ACTIVITY"),12)]
-        +SVerticalBox::Slot().AutoHeight()[LiveText([this](){FString S;for(const auto& L:Model->TriggerLog)S+=L+TEXT("\n");return S.IsEmpty()?TEXT("No trigger events yet."):S;})]];
+        +SVerticalBox::Slot().AutoHeight()[Action(TEXT("Add link"),[this](){if(Model->AddMapLink(LinkName,LinkUrl,bLinkPlayerVisible)){LinkName.Empty();Refresh();}})]]
+    +SVerticalBox::Slot().AutoHeight().Padding(0,16,0,4)[Label(TEXT("TABLE LOG"),12)]
+    +SVerticalBox::Slot().AutoHeight()[LiveText([this](){return Model->Activity.IsEmpty()?FString(TEXT("No activity yet.")):FString::Join(Model->Activity,TEXT("\n"));})]
+    +SVerticalBox::Slot().AutoHeight().Padding(0,16,0,4)[SNew(SVerticalBox).Visibility_Lambda([this](){return Model->IsDM()?EVisibility::Visible:EVisibility::Collapsed;})
+        +SVerticalBox::Slot().AutoHeight()[Label(TEXT("TRIGGER ACTIVITY"),12)]
+        +SVerticalBox::Slot().AutoHeight()[LiveText([this](){return Model->TriggerLog.IsEmpty()?FString(TEXT("No trigger events yet.")):FString::Join(Model->TriggerLog,TEXT("\n"));})]];
 }
 TSharedRef<SWidget> STabletopView::TokenPanel()
 {
@@ -206,8 +220,23 @@ void STabletopView::RefreshActions()
     {
         MacroList->ClearChildren();int32 Count=0;
         for(const auto& S:Model->Scripts)if(S.Event==TEXT("manual") && Model->CanReadScript(S))
-        {int32 Id=S.Id;bool Enabled=S.bEnabled;++Count;MacroList->AddSlot().AutoHeight().Padding(0,3)[Guard(Action(S.Name,[this,Id](){Model->RunScript(Id);Refresh();}),[Enabled](){return Enabled;})];}
+        {int32 Id=S.Id;bool Enabled=S.bEnabled;++Count;MacroList->AddSlot().AutoHeight().Padding(0,3)[Guard(Action(S.Name,[this,Id](){RunMacro(Id);}),[Enabled](){return Enabled;})];}
         if(!Count)MacroList->AddSlot().AutoHeight()[Label(TEXT("No macros on this map yet."),11)];
+    }
+    if(QuickMacros)
+    {
+        QuickMacros->ClearChildren();
+        QuickMacroIds.Reset();
+        for(const FTabletopScript& Script:Model->Scripts)
+        {
+            if(QuickMacroIds.Num()==4) break;
+            if(!Script.bEnabled || Script.Event!=TEXT("manual") || !Model->CanReadScript(Script)) continue;
+            const int32 Id=Script.Id;
+            const int32 Slot=QuickMacroIds.Add(Id)+1;
+            const FString Name=Script.Name.Len()>20?Script.Name.Left(17)+TEXT("..."):Script.Name;
+            QuickMacros->AddSlot().AutoWidth().Padding(2,0)
+            [Action(FString::Printf(TEXT("Ctrl+%d  %s"),Slot,*Name),[this,Id](){RunMacro(Id);},true)];
+        }
     }
     if(ScriptList)
     {
@@ -241,33 +270,47 @@ void STabletopView::RefreshActions()
         }
     }
 }
-void STabletopView::Construct(const FArguments&)
+void STabletopView::Construct(const FArguments& Args)
 {
-    Model=MakeShared<FBoardModel>();NewScript();
-    SAssignNew(Map,STabletopMap).Model(Model).OnChanged(FSimpleDelegate::CreateSP(this,&STabletopView::Refresh));
+    Controller=Args._Controller;
+    Model=Args._Board.IsValid()?Args._Board:MakeShared<FBoardModel>();
+    if(Model->Workspace==EWorkspace::Gameplay) LeftPage=3;
+    NewScript();
+    SAssignNew(Map,STabletopMap).Model(Model)
+        .OnMove(FOnTabletopMove::CreateSP(this,&STabletopView::MoveToken))
+        .OnForcedMove(FOnTabletopMove::CreateSP(this,&STabletopView::RequestForcedMove))
+        .OnChanged(FSimpleDelegate::CreateSP(this,&STabletopView::Refresh));
+    if(Model->HasEnteredSession() && !IsFriendClient()) Map->LoadBackground();
     auto Modes=SNew(SHorizontalBox);
-    const TArray<FString> ModeNames={TEXT("Map Editor"),TEXT("Game Play"),TEXT("Token Edit"),TEXT("Script")};
+    const TArray<FString> ModeNames={TEXT("Build"),TEXT("Play"),TEXT("Token Edit"),TEXT("Script")};
     for(int32 I=0;I<4;++I)
     {
         EWorkspace Id=EWorkspace(I);
         Modes->AddSlot().AutoWidth().Padding(3)[SNew(SButton).ContentPadding(FMargin(18,9))
-            .Visibility_Lambda([this,I](){return I!=0 || Model->IsDM()?EVisibility::Visible:EVisibility::Collapsed;})
-            .ButtonColorAndOpacity_Lambda([this,Id](){return Model->Workspace==Id?FLinearColor(.10f,.37f,.32f):PanelColor;})
+            .Visibility_Lambda([this,Id](){return (Id!=EWorkspace::MapEditor || Model->IsDM()) && (!IsFriendClient() || Id==EWorkspace::Gameplay)?EVisibility::Visible:EVisibility::Collapsed;})
+            .ButtonColorAndOpacity_Lambda([this,Id](){return Model->Workspace==Id?(Id==EWorkspace::MapEditor?BuildAccent:PlayAccent):PanelColor;})
             .OnClicked_Lambda([this,Id](){Workspace(Id);return FReply::Handled();})[SNew(STextBlock).Text(FText::FromString(ModeNames[I])).Font(Font(12,true)).ColorAndOpacity(InkColor)]];
     }
     auto LeftTabs=SNew(SVerticalBox).Visibility_Lambda([this](){return Model->Workspace==EWorkspace::Script?EVisibility::Collapsed:EVisibility::Visible;});
     auto First=SNew(SHorizontalBox),Second=SNew(SHorizontalBox),Third=SNew(SHorizontalBox);
-    const TArray<FString> LeftNames={TEXT("Maps"),TEXT("Layout / tokens"),TEXT("Image / grid"),TEXT("Actions"),TEXT("Lighting")};
+    const TArray<FString> LeftNames={TEXT("Maps"),TEXT("Tools"),TEXT("Image / grid"),TEXT("Actions"),TEXT("Lighting")};
     for(int32 I=0;I<5;++I)
     {
-        auto Button=SNew(SBox).Visibility_Lambda([this,I](){return I==0 || I==3 || Model->CanEditMap() || (I==1 && Model->Workspace==EWorkspace::TokenEdit)?EVisibility::Visible:EVisibility::Collapsed;})[Action(LeftNames[I],[this,I](){LeftPage=I;},true)];
+        auto Button=SNew(SBox).Visibility_Lambda([this,I]()
+        {
+            if(Model->Workspace==EWorkspace::MapEditor) return I==0 || I==1?EVisibility::Visible:EVisibility::Collapsed;
+            const bool Visible=I==0 || I==1 || I==3 || Model->CanEditMap();
+            return Visible?EVisibility::Visible:EVisibility::Collapsed;
+        })[Action(LeftNames[I],[this,I](){LeftPage=I;},true)];
         (I<2?First:I<4?Second:Third)->AddSlot().FillWidth(1).Padding(2)[Button];
     }
     LeftTabs->AddSlot().AutoHeight()[First];LeftTabs->AddSlot().AutoHeight()[Second];LeftTabs->AddSlot().AutoHeight()[Third];
     auto RightTabs=SNew(SVerticalBox).Visibility_Lambda([this](){return Model->Workspace==EWorkspace::Script?EVisibility::Collapsed:EVisibility::Visible;});
     auto RightFirst=SNew(SHorizontalBox),RightSecond=SNew(SHorizontalBox);
     const TArray<FString> RightNames={TEXT("Sheet"),TEXT("Combat"),TEXT("Status"),TEXT("Token"),TEXT("Vision")};
-    for(int32 I=0;I<5;++I)(I<3?RightFirst:RightSecond)->AddSlot().FillWidth(1).Padding(1)[Action(RightNames[I],[this,I](){RightPage=I;},true)];
+    for(int32 I=0;I<5;++I)(I<3?RightFirst:RightSecond)->AddSlot().FillWidth(1).Padding(1)
+    [SNew(SBox).Visibility_Lambda([this,I](){return !IsFriendClient() || I<2?EVisibility::Visible:EVisibility::Collapsed;})
+        [Action(RightNames[I],[this,I](){RightPage=I;},true)]];
     RightTabs->AddSlot().AutoHeight()[RightFirst];RightTabs->AddSlot().AutoHeight()[RightSecond];
     auto LeftPane=SNew(SVerticalBox)
         +SVerticalBox::Slot().AutoHeight()[LeftTabs]
@@ -277,7 +320,8 @@ void STabletopView::Construct(const FArguments&)
             +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[SettingsPanel()]]
             +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[GameplayPanel()]]
             +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[LightingPanel()]]
-            +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[ScriptLibrary()]]];
+            +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[ScriptLibrary()]]
+            +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[FriendsPanel()]]];
     auto RightPane=SNew(SVerticalBox)
         +SVerticalBox::Slot().AutoHeight()[RightTabs]
         +SVerticalBox::Slot().FillHeight(1).Padding(5,10)[SNew(SWidgetSwitcher).WidgetIndex_Lambda([this](){return Model->Workspace==EWorkspace::Script?5:RightPage;})
@@ -287,12 +331,28 @@ void STabletopView::Construct(const FArguments&)
             +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[TokenPanel()]]
             +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[VisionPanel()]]
             +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[ScriptHelp()]]];
+    auto BuildInspector=SNew(SVerticalBox)
+        +SVerticalBox::Slot().AutoHeight()[SNew(SHorizontalBox)
+            +SHorizontalBox::Slot().FillWidth(1).Padding(2)[Action(TEXT("Grid & image"),[this](){BuildInspectorPage=0;},true)]
+            +SHorizontalBox::Slot().FillWidth(1).Padding(2)[Action(TEXT("Lights & vision"),[this](){BuildInspectorPage=1;},true)]]
+        +SVerticalBox::Slot().FillHeight(1).Padding(5,10)[SNew(SWidgetSwitcher).WidgetIndex_Lambda([this](){return BuildInspectorPage;})
+            +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[SettingsPanel()]]
+            +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[LightingPanel()]]];
     auto Board=SNew(SVerticalBox)
         +SVerticalBox::Slot().AutoHeight().Padding(4,0,4,8)[SNew(SHorizontalBox)
-            +SHorizontalBox::Slot().FillWidth(1)[LiveText([this](){return Model->Map().Name+(Model->Map().Grid==EGrid::Hex?TEXT(" / HEX"):TEXT(" / SQUARE"));},15)]
+            +SHorizontalBox::Slot().FillWidth(1)[LiveText([this]()
+            {
+                const FMapData& Board=Model->Map();
+                return Board.Name+(Board.Presentation==EMapPresentation::Diorama?TEXT(" / DIORAMA"):TEXT(" / TACTICAL"));
+            },15)]
             +SHorizontalBox::Slot().AutoWidth()[Action(TEXT("Fit map"),[this](){Map->ResetView();})]]
         +SVerticalBox::Slot().FillHeight(1)[Map.ToSharedRef()]
-        +SVerticalBox::Slot().AutoHeight().Padding(5,10)[Label(TEXT("Drag to move / right-drag to pan / wheel to zoom. During your turn, drag another token to request a forced move."),10)];
+        +SVerticalBox::Slot().AutoHeight().Padding(5,6)[LiveText([this]()
+        {
+            return Model->Workspace==EWorkspace::MapEditor
+                ? TEXT("Right drag to pan · Wheel to zoom · Ctrl+Z to undo layout")
+                : TEXT("Drag a token to move · Right drag to pan · Wheel to zoom");
+        },10)];
     auto Session=SNew(SBorder).BorderImage(White()).BorderBackgroundColor(Back).Padding(0)
     [SNew(SVerticalBox)
         +SVerticalBox::Slot().AutoHeight()[SNew(SBorder).BorderImage(White()).BorderBackgroundColor(PanelColor).Padding(FMargin(16,10))
@@ -305,13 +365,30 @@ void STabletopView::Construct(const FArguments&)
                 +SHorizontalBox::Slot().AutoWidth().Padding(3)[SNew(SBox).WidthOverride(155).Visibility_Lambda([this](){return Model->IsDMEntry()?EVisibility::Visible:EVisibility::Collapsed;})
                     [SNew(SButton).ContentPadding(FMargin(14,9)).OnClicked_Lambda([this](){SwitchRole(Model->Role==ERole::DM?ERole::Player:ERole::DM);return FReply::Handled();})
                         [LiveText([this](){return Model->Role==ERole::DM?TEXT("View as player"):TEXT("Return to DM");})]]]]]
-        +SVerticalBox::Slot().AutoHeight().Padding(10,3)[Modes]
+        +SVerticalBox::Slot().AutoHeight().Padding(10,3)[SNew(SHorizontalBox)
+            +SHorizontalBox::Slot().FillWidth(1)[Modes]
+            +SHorizontalBox::Slot().AutoWidth().Padding(3)[SNew(SHorizontalBox).Visibility_Lambda([this](){return Model->Workspace==EWorkspace::Gameplay?EVisibility::Visible:EVisibility::Collapsed;})
+                +SHorizontalBox::Slot().AutoWidth().Padding(2,0)[Action(TEXT("Actions & log"),[this](){bPlayActionsOpen=!bPlayActionsOpen;LeftPage=3;})]
+                +SHorizontalBox::Slot().AutoWidth().Padding(2,0)[Action(TEXT("Sheet & combat"),[this](){bPlayInspectorOpen=!bPlayInspectorOpen;})]]
+            +SHorizontalBox::Slot().AutoWidth().Padding(3)[SNew(SBox).Visibility_Lambda([this](){return Model->IsDM() && Model->Workspace!=EWorkspace::Script?EVisibility::Visible:EVisibility::Collapsed;})
+                [Action(TEXT("Friends"),[this](){bPlayActionsOpen=true;LeftPage=6;})]]
+            +SHorizontalBox::Slot().AutoWidth().Padding(3)[SNew(SBox).Visibility_Lambda([this](){return IsFriendClient()?EVisibility::Visible:EVisibility::Collapsed;})
+                [Action(TEXT("Disconnect"),[this](){Controller->LeaveFriendSession();})]]]
         +SVerticalBox::Slot().FillHeight(1).Padding(10)[SNew(SHorizontalBox)
-            +SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(280)[SNew(SBorder).BorderImage(White()).BorderBackgroundColor(PanelColor).Padding(10)[LeftPane]]]
+            +SHorizontalBox::Slot().AutoWidth()[SNew(SBox)
+                .WidthOverride_Lambda([this](){return FOptionalSize(Model->Workspace==EWorkspace::Gameplay?238.f:260.f);})
+                .Visibility_Lambda([this](){return Model->Workspace!=EWorkspace::Gameplay || bPlayActionsOpen?EVisibility::Visible:EVisibility::Collapsed;})
+                [SNew(SBorder).BorderImage(White()).BorderBackgroundColor_Lambda([this](){return Model->Workspace==EWorkspace::MapEditor?BuildPanel:PanelColor;}).Padding(10)[LeftPane]]]
             +SHorizontalBox::Slot().FillWidth(1).Padding(12,0)[SNew(SWidgetSwitcher).WidgetIndex_Lambda([this](){return Model->Workspace==EWorkspace::Script?1:0;})
                 +SWidgetSwitcher::Slot()[Board]+SWidgetSwitcher::Slot()[ScriptPanel()]]
-            +SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(320)[SNew(SBorder).BorderImage(White()).BorderBackgroundColor(PanelColor).Padding(10)[RightPane]]]]
-        +SVerticalBox::Slot().AutoHeight()[SNew(SBox).MaxDesiredHeight(92)[SNew(SBorder).BorderImage(White()).BorderBackgroundColor(PanelColor).Padding(FMargin(16,10))[LiveText([this](){return Model->Status;})]]]
+            +SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(286)
+                .Visibility_Lambda([this](){return Model->Workspace!=EWorkspace::Gameplay || bPlayInspectorOpen?EVisibility::Visible:EVisibility::Collapsed;})
+                [SNew(SBorder).BorderImage(White()).BorderBackgroundColor_Lambda([this](){return Model->Workspace==EWorkspace::MapEditor?BuildPanel:PanelColor;}).Padding(10)
+                    [SNew(SWidgetSwitcher).WidgetIndex_Lambda([this](){return Model->Workspace==EWorkspace::MapEditor?1:0;})
+                        +SWidgetSwitcher::Slot()[RightPane]
+                        +SWidgetSwitcher::Slot()[BuildInspector]]]]]
+        +SVerticalBox::Slot().AutoHeight().Padding(10,0,10,4)[PlayBar()]
+        +SVerticalBox::Slot().AutoHeight()[SNew(SBox).MaxDesiredHeight(92)[SNew(SBorder).BorderImage(White()).BorderBackgroundColor(PanelColor).Padding(FMargin(16,8))[LiveText([this](){return Model->Status;})]]]
     ];
     ChildSlot[SNew(SWidgetSwitcher).WidgetIndex_Lambda([this](){return Model->HasEnteredSession()?1:0;})
         +SWidgetSwitcher::Slot()[EntryPanel()]+SWidgetSwitcher::Slot()[Session]];

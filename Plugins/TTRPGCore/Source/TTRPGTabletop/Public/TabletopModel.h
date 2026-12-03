@@ -5,9 +5,10 @@
 namespace TTRPG::Tabletop
 {
 enum class ERole : uint8 { DM, Player };
-enum class ETool : uint8 { Select, Hero, NPC, Prop, Wall, Erase, Light, EraseLight };
+enum class ETool : uint8 { Select, Hero, NPC, Prop, Wall, Erase, Light, EraseLight, WallRectangle, EraseRectangle };
 enum class ETokenKind : uint8 { Hero, NPC, Prop };
 enum class EGrid : uint8 { Square, Hex };
+enum class EMapPresentation : uint8 { Tactical, Diorama };
 enum class EWorkspace : uint8 { MapEditor, Gameplay, TokenEdit, Script };
 struct TTRPGTABLETOP_API FCharacterSheet
 {
@@ -63,6 +64,7 @@ struct TTRPGTABLETOP_API FMapData
     int32 Width = 24;
     int32 Height = 18;
     EGrid Grid = EGrid::Square;
+    EMapPresentation Presentation = EMapPresentation::Tactical;
     float UnitsPerCell = 5;
     FString ImagePath;
     float ImageScale = 1;
@@ -103,7 +105,7 @@ struct TTRPGTABLETOP_API FForcedMove
     EMoveProposalState State = EMoveProposalState::Pending;
 };
 
-// Local preview only. A future host must resolve authenticated player identities.
+// Board rules are shared by local preview and host-authoritative play.
 class TTRPGTABLETOP_API FBoardModel
 {
 public:
@@ -156,6 +158,9 @@ public:
     int32 AddMap(const FString& Name, int32 Width, int32 Height, EGrid Grid);
     int32 DuplicateMap(int32 Id);
     bool DeleteMap(int32 Id);
+    // Map packages contain layout and optional art. Import appends a fresh map.
+    bool SaveMapPackage(int32 MapId, const FString& FilePath, FString& OutError) const;
+    int32 LoadMapPackage(const FString& FilePath, FString& OutError);
     bool AddMapLink(const FString& Name, const FString& Url, bool bPlayerVisible);
     bool RemoveMapLink(int32 Index);
     bool ResizeMap(int32 Width, int32 Height);
@@ -174,7 +179,14 @@ public:
     bool Place(ETokenKind Kind, FIntPoint Cell);
     bool PaintWall(FIntPoint Cell, bool bAdd);
     bool PaintStroke(FIntPoint From, FIntPoint To, bool bAdd);
+    bool CollectWallStroke(FIntPoint From, FIntPoint To, bool bAdd, TSet<FIntPoint>& Cells) const;
+    void CollectWallRectangle(FIntPoint From, FIntPoint To, bool bAdd, TSet<FIntPoint>& Cells) const;
+    bool PaintWalls(const TSet<FIntPoint>& Cells, bool bAdd);
     bool PlaceLight(FIntPoint Cell, float Range, bool bRemove = false);
+    bool CanUndoLayout() const;
+    bool CanRedoLayout() const;
+    bool UndoLayout();
+    bool RedoLayout();
     bool ToggleHidden();
     bool ChangeHP(int32 Delta);
     bool UpdateSheet(const FCharacterSheet& Sheet, const FString& Name, int32 HP);
@@ -193,9 +205,36 @@ public:
     void DispatchEvent(const FString& Event, int32 TokenId);
     void EmitEvent(const FString& Event, int32 TokenId);
     void RollD20();
+    int32 RollDice(int32 Sides);
     FString ToJson() const;
     bool LoadJson(const FString& Json);
 private:
+    friend class FTabletopSession;
+    TOptional<TSet<FIntPoint>> SessionVisibleCells;
+    enum class ELayoutCellKind : uint8 { Empty, Wall, Light };
+    struct FLayoutCellState
+    {
+        ELayoutCellKind Kind = ELayoutCellKind::Empty;
+        float LightRange = 0;
+    };
+    struct FLayoutCellChange
+    {
+        FIntPoint Cell;
+        FLayoutCellState Before;
+        FLayoutCellState After;
+    };
+    using FLayoutEdit = TArray<FLayoutCellChange>;
+    struct FLayoutHistory
+    {
+        TArray<FLayoutEdit> Undo;
+        TArray<FLayoutEdit> Redo;
+    };
+    TMap<int32, FLayoutHistory> LayoutHistory;
+    FLayoutCellState LayoutCell(FIntPoint Cell) const;
+    bool CanSetWall(FIntPoint Cell, bool bAdd) const;
+    bool ApplyLayoutEdit(const FLayoutEdit& Edit, bool bUndo);
+    bool CommitLayoutEdit(FLayoutEdit Edit);
+    bool StepLayoutHistory(bool bUndo);
     bool bEnteredSession = false;
     ERole EntryRole = ERole::DM;
     int32 EnteredPlayerId = 1;

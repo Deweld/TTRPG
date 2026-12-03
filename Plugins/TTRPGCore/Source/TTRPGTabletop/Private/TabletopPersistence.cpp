@@ -1,6 +1,11 @@
 #include "TabletopModel.h"
+#include "TabletopFiles.h"
 #include "Dom/JsonObject.h"
+#include "IImageWrapper.h"
+#include "Misc/Base64.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -10,17 +15,18 @@ namespace
 {
 using JObject = TSharedPtr<FJsonObject>;
 using JValues = TArray<TSharedPtr<FJsonValue>>;
-bool UnambiguousObjectKeys(const FString& Json)
+bool UnambiguousObjectKeys(const FString& Json, int32 MaxTokens = MAX_int32)
 {
     // The DOM may coalesce duplicate keys. Check the token stream first so a
     // repeated field or case alias cannot silently replace an earlier value.
     struct FScope { bool bObject = false; TSet<FString> Keys; };
     TArray<FScope> Scopes;
-    const auto Reader = TJsonReaderFactory<>::Create(Json);
+    const auto Reader = TJsonReaderFactory<>::CreateFromView(FStringView(Json));
     EJsonNotation Notation;
+    int32 TokenCount = 0;
     while (Reader->ReadNext(Notation))
     {
-        if (Notation == EJsonNotation::Error) return false;
+        if (++TokenCount > MaxTokens || Notation == EJsonNotation::Error) return false;
         if (Notation == EJsonNotation::ObjectEnd || Notation == EJsonNotation::ArrayEnd)
         {
             if (Scopes.IsEmpty()) return false;
@@ -76,6 +82,104 @@ bool ReadWalls(const FJsonObject& J, FMapData& M)
     }
     return true;
 }
+
+JObject WriteMapLayout(const FMapData& Map)
+{
+    auto Layout = MakeShared<FJsonObject>();
+    Layout->SetStringField(TEXT("name"), Map.Name);
+    Layout->SetNumberField(TEXT("width"), Map.Width);
+    Layout->SetNumberField(TEXT("height"), Map.Height);
+    Layout->SetNumberField(TEXT("grid"), int32(Map.Grid));
+    Layout->SetNumberField(TEXT("presentation"), int32(Map.Presentation));
+    Layout->SetNumberField(TEXT("scale"), Map.UnitsPerCell);
+    Layout->SetNumberField(TEXT("imageScale"), Map.ImageScale);
+    Layout->SetNumberField(TEXT("imageX"), Map.ImageX);
+    Layout->SetNumberField(TEXT("imageY"), Map.ImageY);
+    Layout->SetNumberField(TEXT("gridOpacity"), Map.GridOpacity);
+    Layout->SetBoolField(TEXT("vision"), Map.bVision);
+    Layout->SetBoolField(TEXT("darkness"), Map.bDarkness);
+    Layout->SetBoolField(TEXT("limitMovement"), Map.bLimitMovement);
+    Layout->SetNumberField(TEXT("movementLimit"), Map.MovementLimit);
+
+    JValues Walls, Lights;
+    for (FIntPoint Position : Map.Walls) Walls.Add(MakeShared<FJsonValueObject>(CellObject(Position)));
+    for (const FMapLight& Light : Map.Lights)
+    {
+        auto Value = CellObject(Light.Cell);
+        Value->SetNumberField(TEXT("range"), Light.Range);
+        Lights.Add(MakeShared<FJsonValueObject>(Value));
+    }
+    Layout->SetArrayField(TEXT("walls"), MoveTemp(Walls));
+    Layout->SetArrayField(TEXT("lights"), MoveTemp(Lights));
+    return Layout;
+}
+
+bool ReadMapLayout(const FJsonObject& Layout, FMapData& Map)
+{
+    int32 Grid = 0;
+    int32 Presentation = int32(EMapPresentation::Tactical);
+    if (Layout.HasField(TEXT("presentation")) && (!Layout.HasTypedField<EJson::Number>(TEXT("presentation"))
+        || !Int(Layout, TEXT("presentation"), int32(EMapPresentation::Tactical), int32(EMapPresentation::Diorama), Presentation))) return false;
+
+    const JValues* Lights = nullptr;
+    if (!Text(Layout, TEXT("name"), Map.Name, 80) || !Int(Layout, TEXT("width"), 4, 64, Map.Width)
+        || !Int(Layout, TEXT("height"), 4, 64, Map.Height) || !Int(Layout, TEXT("grid"), 0, 1, Grid)
+        || !Float(Layout, TEXT("scale"), .1f, 100, Map.UnitsPerCell) || !Float(Layout, TEXT("imageScale"), .1f, 5, Map.ImageScale)
+        || !Float(Layout, TEXT("imageX"), -64, 64, Map.ImageX) || !Float(Layout, TEXT("imageY"), -64, 64, Map.ImageY)
+        || !Float(Layout, TEXT("gridOpacity"), 0, 1, Map.GridOpacity)
+        || !Layout.TryGetBoolField(TEXT("vision"), Map.bVision) || !Layout.TryGetBoolField(TEXT("darkness"), Map.bDarkness)
+        || !Layout.TryGetBoolField(TEXT("limitMovement"), Map.bLimitMovement) || !Float(Layout, TEXT("movementLimit"), 0, 1000, Map.MovementLimit)
+        || !ReadWalls(Layout, Map) || !Layout.TryGetArrayField(TEXT("lights"), Lights) || Lights->Num() > 32) return false;
+    Map.Grid = EGrid(Grid);
+    Map.Presentation = EMapPresentation(Presentation);
+
+    TSet<FIntPoint> LightCells;
+    for (const auto& Value : *Lights)
+    {
+        const JObject* Object = nullptr;
+        FMapLight Light;
+        if (!Value || !Value->TryGetObject(Object) || !Cell(**Object, Map, Light.Cell)
+            || !Float(**Object, TEXT("range"), 1, 500, Light.Range) || Map.Walls.Contains(Light.Cell)
+            || LightCells.Contains(Light.Cell)) return false;
+        LightCells.Add(Light.Cell);
+        Map.Lights.Add(Light);
+    }
+    return true;
+}
+
+bool ReadMapPieces(const FJsonObject& Root, const FMapData& Map, TArray<FToken>& Pieces)
+{
+    const JValues* Values = nullptr;
+    if (!Root.TryGetArrayField(TEXT("pieces"), Values) || Values->Num() > 512) return false;
+
+    TSet<FIntPoint> Occupied;
+    for (const auto& Value : *Values)
+    {
+        const JObject* Object = nullptr;
+        FToken Piece;
+        int32 Kind = 0;
+        if (!Value || !Value->TryGetObject(Object) || !Cell(**Object, Map, Piece.Cell)
+            || Map.Walls.Contains(Piece.Cell) || Occupied.Contains(Piece.Cell)
+            || !Text(**Object, TEXT("name"), Piece.Name, 80) || !Int(**Object, TEXT("kind"), 0, 2, Kind)
+            || !Float(**Object, TEXT("facing"), 0, 360, Piece.Facing)) return false;
+
+        Piece.Kind = ETokenKind(Kind);
+        if (Piece.Kind == ETokenKind::Prop)
+        {
+            Piece.HP = 1;
+            Piece.Sheet.MaxHP = 1;
+            Piece.Bars.Reset();
+        }
+        Occupied.Add(Piece.Cell);
+        Pieces.Add(MoveTemp(Piece));
+    }
+    return true;
+}
+
+constexpr TCHAR MapPackageFormat[] = TEXT("TTRPG.Tabletop.Map");
+constexpr int32 MapPackageVersion = 1;
+constexpr int32 MaxBackgroundBase64 = FBase64::GetEncodedDataSize(MaxBackgroundBytes);
+constexpr int32 MaxMapPackageBytes = MaxBackgroundBase64 + 1024 * 1024;
 bool Identifier(const FString& Name)
 {
     if (Name.IsEmpty() || Name.Len() > 40) return false;
@@ -181,27 +285,18 @@ FString FBoardModel::ToJson() const
     JValues JM, JT, JP;
     for (const FMapData& M : Maps)
     {
-        auto J = MakeShared<FJsonObject>();
-        J->SetNumberField(TEXT("id"), M.Id); J->SetStringField(TEXT("name"), M.Name);
-        J->SetNumberField(TEXT("width"), M.Width); J->SetNumberField(TEXT("height"), M.Height);
-        J->SetNumberField(TEXT("grid"), int32(M.Grid)); J->SetNumberField(TEXT("scale"), M.UnitsPerCell);
-        J->SetStringField(TEXT("image"), M.ImagePath); J->SetNumberField(TEXT("imageScale"), M.ImageScale);
-        J->SetNumberField(TEXT("imageX"), M.ImageX); J->SetNumberField(TEXT("imageY"), M.ImageY);
-        J->SetNumberField(TEXT("gridOpacity"), M.GridOpacity);
-        J->SetBoolField(TEXT("vision"), M.bVision); J->SetBoolField(TEXT("darkness"), M.bDarkness);
-        J->SetBoolField(TEXT("limitMovement"), M.bLimitMovement); J->SetNumberField(TEXT("movementLimit"), M.MovementLimit);
+        auto J = WriteMapLayout(M);
+        J->SetNumberField(TEXT("id"), M.Id);
+        J->SetStringField(TEXT("image"), M.ImagePath);
         J->SetBoolField(TEXT("combat"), M.bCombat); J->SetNumberField(TEXT("turnIndex"), M.TurnIndex); J->SetNumberField(TEXT("round"), M.Round);
-        JValues Walls, Lights, Turns, Links;
-        for (FIntPoint C : M.Walls) Walls.Add(MakeShared<FJsonValueObject>(CellObject(C)));
-        for (const FMapLight& L : M.Lights)
-        { auto O = CellObject(L.Cell); O->SetNumberField(TEXT("range"), L.Range); Lights.Add(MakeShared<FJsonValueObject>(O)); }
+        JValues Turns, Links;
         for (int32 Id : M.TurnOrder) Turns.Add(MakeShared<FJsonValueNumber>(Id));
         for (const FMapLink& Link : M.Links)
         {
             auto O = MakeShared<FJsonObject>(); O->SetStringField(TEXT("name"), Link.Name); O->SetStringField(TEXT("url"), Link.Url);
             O->SetBoolField(TEXT("playerVisible"), Link.bPlayerVisible); Links.Add(MakeShared<FJsonValueObject>(O));
         }
-        J->SetArrayField(TEXT("walls"), Walls); J->SetArrayField(TEXT("lights"), Lights); J->SetArrayField(TEXT("turnOrder"), Turns);
+        J->SetArrayField(TEXT("turnOrder"), Turns);
         J->SetArrayField(TEXT("links"), Links);
         JM.Add(MakeShared<FJsonValueObject>(J));
     }
@@ -249,7 +344,7 @@ bool FBoardModel::LoadJson(const FString& Json)
     auto Fail = [this]() { Status = TEXT("Save rejected: invalid data. Your current maps were preserved."); return false; };
     if (!IsDM() || Json.Len() > 4 * 1024 * 1024 || !UnambiguousObjectKeys(Json)) return Fail();
     JObject Root; int32 Version=0;
-    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Root) || !Root || !Int(*Root, TEXT("version"), 1, 3, Version)) return Fail();
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::CreateFromView(FStringView(Json)), Root) || !Root || !Int(*Root, TEXT("version"), 1, 3, Version)) return Fail();
     FBoardModel Candidate; Candidate.Maps.Empty(); Candidate.Tokens.Empty(); Candidate.Scripts.Empty(); Candidate.NextId = 1; Candidate.NextMapId = 1;
     const JValues* JT=nullptr;
     if (!Root->TryGetArrayField(TEXT("tokens"), JT) || JT->Num() > 512) return Fail();
@@ -264,30 +359,15 @@ bool FBoardModel::LoadJson(const FString& Json)
             || !Root->TryGetArrayField(TEXT("players"), JP) || JP->Num() < 1 || JP->Num() > 16) return Fail();
         for (const auto& Value : *JM)
         {
-            const JObject* J=nullptr; FMapData M; int32 Grid=0;
+            const JObject* J=nullptr; FMapData M;
             if (!Value || !Value->TryGetObject(J) || !Int(**J, TEXT("id"), 1, 1000000, M.Id) || Candidate.FindMap(M.Id)
-                || !Text(**J, TEXT("name"), M.Name, 80) || !Int(**J, TEXT("width"), 4, 64, M.Width)
-                || !Int(**J, TEXT("height"), 4, 64, M.Height) || !Int(**J, TEXT("grid"), 0, 1, Grid)
-                || !Float(**J, TEXT("scale"), .1f, 100, M.UnitsPerCell) || !Text(**J, TEXT("image"), M.ImagePath, 200, true)
+                || !ReadMapLayout(**J, M) || !Text(**J, TEXT("image"), M.ImagePath, 200, true)
                 || (!M.ImagePath.IsEmpty() && (FPaths::GetCleanFilename(M.ImagePath) != M.ImagePath || M.ImagePath.Contains(TEXT(":")) || M.ImagePath == TEXT("..")))
-                || !Float(**J, TEXT("imageScale"), .1f, 5, M.ImageScale) || !Float(**J, TEXT("imageX"), -64, 64, M.ImageX)
-                || !Float(**J, TEXT("imageY"), -64, 64, M.ImageY) || !Float(**J, TEXT("gridOpacity"), 0, 1, M.GridOpacity)
-                || !(*J)->TryGetBoolField(TEXT("vision"), M.bVision) || !(*J)->TryGetBoolField(TEXT("darkness"), M.bDarkness)
-                || !(*J)->TryGetBoolField(TEXT("limitMovement"), M.bLimitMovement) || !Float(**J, TEXT("movementLimit"), 0, 1000, M.MovementLimit)
                 || !(*J)->TryGetBoolField(TEXT("combat"), M.bCombat) || !Int(**J, TEXT("turnIndex"), 0, 511, M.TurnIndex)
-                || !Int(**J, TEXT("round"), 1, 1000000, M.Round) || !ReadWalls(**J, M)) return Fail();
+                || !Int(**J, TEXT("round"), 1, 1000000, M.Round)) return Fail();
             if (Version >= 3 && !ReadLinks(**J, M.Links)) return Fail();
-            M.Grid = EGrid(Grid);
-            const JValues *JL=nullptr, *JO=nullptr;
-            if (!(*J)->TryGetArrayField(TEXT("lights"), JL) || JL->Num() > 32 || !(*J)->TryGetArrayField(TEXT("turnOrder"), JO) || JO->Num() > 512) return Fail();
-            TSet<FIntPoint> LightCells;
-            for (const auto& LV : *JL)
-            {
-                const JObject* L=nullptr; FMapLight Light;
-                if (!LV || !LV->TryGetObject(L) || !Cell(**L, M, Light.Cell) || !Float(**L, TEXT("range"), 1, 500, Light.Range)
-                    || M.Walls.Contains(Light.Cell) || LightCells.Contains(Light.Cell)) return Fail();
-                LightCells.Add(Light.Cell); M.Lights.Add(Light);
-            }
+            const JValues* JO = nullptr;
+            if (!(*J)->TryGetArrayField(TEXT("turnOrder"), JO) || JO->Num() > 512) return Fail();
             TSet<int32> TurnIds;
             for (const auto& V : *JO)
             {
@@ -389,9 +469,125 @@ bool FBoardModel::LoadJson(const FString& Json)
     ActiveMapId = Candidate.ActiveMapId; ViewingPlayerId = Candidate.ViewingPlayerId; NextId = Candidate.NextId; NextMapId = Candidate.NextMapId;
     // Files carry campaign state only. Entry authority, current role/workspace, and callbacks stay in this session.
     // Proposals and event logs refer to the previous live board and must never be replayed after loading.
-    ForcedMoves.Empty(); MapTurnGenerations.Empty(); ++TurnGeneration; TriggerLog.Empty();
+    ForcedMoves.Empty(); MapTurnGenerations.Empty(); ++TurnGeneration; TriggerLog.Empty(); LayoutHistory.Reset();
     SelectedId = INDEX_NONE; Tool = ETool::Select; Activity.Empty();
     Log(Version < 3 ? TEXT("Legacy session imported. Save to keep maps, token defaults, and scripts in format v3.")
         : TEXT("Maps, sheets, defaults, scripts, and combat state restored. Pending approvals cleared.")); return true;
+}
+
+bool FBoardModel::SaveMapPackage(int32 MapId, const FString& FilePath, FString& OutError) const
+{
+    OutError.Reset();
+    auto Fail = [&OutError](const TCHAR* Error) { OutError = Error; return false; };
+    const FMapData* Source = FindMap(MapId);
+    if (!IsDM() || !Source) return Fail(TEXT("Only the DM can export an existing map."));
+    if (FilePath.IsEmpty()) return Fail(TEXT("Choose a destination for the map package."));
+
+    auto Root = MakeShared<FJsonObject>();
+    Root->SetStringField(TEXT("format"), MapPackageFormat);
+    Root->SetNumberField(TEXT("version"), MapPackageVersion);
+    auto Layout = WriteMapLayout(*Source);
+    Root->SetObjectField(TEXT("layout"), Layout);
+
+    JValues Pieces;
+    for (const FToken& Token : Tokens)
+    {
+        if (Token.MapId != MapId || Token.OwnerId != 0 || Token.bHidden) continue;
+        auto Piece = CellObject(Token.Cell);
+        Piece->SetStringField(TEXT("name"), Token.Name);
+        Piece->SetNumberField(TEXT("kind"), int32(Token.Kind));
+        Piece->SetNumberField(TEXT("facing"), Token.Facing);
+        Pieces.Add(MakeShared<FJsonValueObject>(Piece));
+    }
+    Root->SetArrayField(TEXT("pieces"), MoveTemp(Pieces));
+    FMapData CheckedLayout;
+    TArray<FToken> CheckedPieces;
+    if (!ReadMapLayout(*Layout, CheckedLayout) || !ReadMapPieces(*Root, CheckedLayout, CheckedPieces))
+        return Fail(TEXT("The current layout contains data outside the map package limits."));
+
+    if (!Source->ImagePath.IsEmpty())
+    {
+        TArray<uint8> ImageBytes;
+        FImage Image;
+        EImageFormat Format = EImageFormat::Invalid;
+        if (!ReadTabletopFile(ManagedBackgroundPath(Source->ImagePath), MaxBackgroundBytes, ImageBytes)
+            || !DecodeTabletopBackground(ImageBytes, Image, Format))
+            return Fail(TEXT("The map background could not be read. Reimport it or clear it before exporting."));
+        Root->SetStringField(TEXT("background"), FBase64::Encode(ImageBytes));
+    }
+
+    FString Json;
+    if (!FJsonSerializer::Serialize(Root, TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Json)))
+        return Fail(TEXT("Could not encode the map package."));
+    const FTCHARToUTF8 Utf8(*Json);
+    const TArrayView64<const uint8> Bytes(reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length());
+    if (!WriteNewTabletopFile(FilePath, Bytes))
+        return Fail(TEXT("Could not write the map package. Choose a new filename in a writable folder."));
+    return true;
+}
+
+int32 FBoardModel::LoadMapPackage(const FString& FilePath, FString& OutError)
+{
+    OutError.Reset();
+    auto Fail = [&OutError](const TCHAR* Error) { OutError = Error; return INDEX_NONE; };
+    if (!CanEditMap()) return Fail(TEXT("Open Map Editor as the DM to import a map."));
+    if (Maps.Num() >= 16 || NextMapId >= 1000000) return Fail(TEXT("The campaign has reached its map limit."));
+
+    FString Json;
+    {
+        TArray<uint8> Bytes;
+        if (!ReadTabletopFile(FilePath, MaxMapPackageBytes, Bytes))
+            return Fail(TEXT("The map package is unavailable or exceeds the file size limit."));
+        FFileHelper::BufferToString(Json, Bytes.GetData(), Bytes.Num());
+    }
+
+    JObject Root;
+    FString FormatName;
+    int32 Version = 0;
+    if (!UnambiguousObjectKeys(Json, 32768) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(MoveTemp(Json)), Root)
+        || !Root || !Root->HasTypedField<EJson::String>(TEXT("format")) || !Root->HasTypedField<EJson::Number>(TEXT("version"))
+        || !Text(*Root, TEXT("format"), FormatName, 32) || FormatName != MapPackageFormat
+        || !Int(*Root, TEXT("version"), MapPackageVersion, MapPackageVersion, Version))
+        return Fail(TEXT("Select a supported Tabletop map package."));
+
+    const JObject* Layout = nullptr;
+    FMapData ImportedMap;
+    TArray<FToken> ImportedPieces;
+    if (!Root->TryGetObjectField(TEXT("layout"), Layout) || !ReadMapLayout(**Layout, ImportedMap)
+        || !ReadMapPieces(*Root, ImportedMap, ImportedPieces))
+        return Fail(TEXT("The package has invalid map layout or piece data."));
+    if (Tokens.Num() + ImportedPieces.Num() > 512 || (!ImportedPieces.IsEmpty() && NextId > 1000000 - ImportedPieces.Num()))
+        return Fail(TEXT("Importing this map would exceed the campaign token limit."));
+
+    if (Root->HasField(TEXT("background")))
+    {
+        FString Encoded;
+        if (!Root->HasTypedField<EJson::String>(TEXT("background")) || !Root->TryGetStringField(TEXT("background"), Encoded)
+            || Encoded.IsEmpty() || Encoded.Len() > MaxBackgroundBase64 || Encoded.Len() % 4 != 0
+            || Encoded.EndsWith(TEXT("===")) || FBase64::GetDecodedDataSize(Encoded) > MaxBackgroundBytes)
+            return Fail(TEXT("The embedded background must be a PNG or JPEG within the image size limits."));
+        Root->RemoveField(TEXT("background"));
+
+        TArray<uint8> ImageBytes;
+        FImage Image;
+        EImageFormat ImageFormat = EImageFormat::Invalid;
+        if (!FBase64::Decode(Encoded, ImageBytes) || !DecodeTabletopBackground(ImageBytes, Image, ImageFormat))
+            return Fail(TEXT("The embedded background must be a PNG or JPEG within the image size limits."));
+        if (!StoreTabletopBackground(ImageBytes, ImageFormat, ImportedMap.ImagePath))
+            return Fail(TEXT("Could not write the background to local map storage."));
+    }
+
+    const int32 MapId = NextMapId++;
+    ImportedMap.Id = MapId;
+    for (FToken& Piece : ImportedPieces)
+    {
+        Piece.Id = NextId++;
+        Piece.MapId = MapId;
+    }
+    Maps.Add(MoveTemp(ImportedMap));
+    Tokens.Append(MoveTemp(ImportedPieces));
+    SwitchMap(MapId);
+    Log(TEXT("Map package imported as a new map."));
+    return MapId;
 }
 }

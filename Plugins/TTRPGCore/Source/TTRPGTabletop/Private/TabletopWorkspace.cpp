@@ -79,6 +79,7 @@ bool FBoardModel::DeleteMap(int32 Id)
     if(Existing->bCombat || Players.ContainsByPredicate([Id](const FLocalPlayer& P){return P.MapId==Id;}))
     {Status=TEXT("End combat and move assigned players off this map before deleting it."); return false;}
     Maps.RemoveAll([Id](const FMapData& M){return M.Id==Id;});
+    LayoutHistory.Remove(Id);
     Tokens.RemoveAll([Id](const FToken& T){return T.MapId==Id;});
     ForcedMoves.RemoveAll([Id](const FForcedMove& P){return P.MapId==Id;});
     Scripts.RemoveAll([Id](const FTabletopScript& S){return S.MapId==Id;});

@@ -145,3 +145,33 @@ These defaults do not settle a final ruleset, token library/schema format,
 production script threat model, multiplayer synchronization, trigger ordering
 across network commands, script sharing/import trust, or commercial limits.
 See [prototype controls](Tabletop-Prototype.md) and [Lua details](Tabletop-Scripting.md).
+
+## December 2 board building and friend play
+
+The owner asked for distinct map-building and play interfaces, with a miniature
+tabletop feel and quicker access to DM encounter tools, macros, and dice. The
+TaleSpire screenshots are visual references for material depth, light and
+tabletop readability. Divinity Original Sin 2's DM mode is a reference for
+running encounters while keeping attention on the board. Wayfarer uses its own
+interface and procedural board art. The owner also asked for selectable map
+fidelity. Tactical is the existing-save default and Diorama is an angled view
+with raised walls and torch shading. Presentation is a saved map property and
+independent of movement, campaign state, and scripting.
+
+- Build puts the map library, wall tools, and lighting and background controls
+  around the board. Wall and light edit history is per map, bounded, and local to
+  the current run. Rectangles fill an inclusive column/row range on either grid.
+- Play keeps dice and the first four enabled, accessible manual macros in reach.
+  Quick slots follow the current map's macro order. The table's side panels can
+  collapse independently. Lua retains existing authority and execution limits.
+- Map exchange starts with a versioned Wayfarer layout package. A package can
+  carry its PNG/JPEG; imported layouts get new IDs. Token ownership, saved sheets,
+  hidden pieces, links, scripts and active encounters stay in the original session.
+- Direct friend play starts with a DM listen host and a bearer invite bound to an
+  existing test participant. It targets trusted local networks and direct addresses.
+  Scope includes live moves, dice, sheet updates, forced-move requests and shared
+  macros on the host. Guests receive their assigned map and filtered state.
+
+Open decisions include the first third-party map adapter, managed distribution of
+background art to guests, Internet lobby/relay and account identity, offline
+review integration, true 3D scene authoring and VR.

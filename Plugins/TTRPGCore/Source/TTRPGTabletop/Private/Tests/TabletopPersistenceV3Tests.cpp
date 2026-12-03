@@ -33,6 +33,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTabletopV3RoundTripTest, "TTRPG.Tabletop.Persi
 bool FTabletopV3RoundTripTest::RunTest(const FString&)
 {
     FBoardModel M;
+    M.Map().Presentation = EMapPresentation::Diorama;
     M.Tokens[0].Attributes = {{TEXT("mana"), 6}, {TEXT("maxmana"), 9}};
     M.Tokens[0].Bars = {{TEXT("Health"), TEXT("hp"), TEXT("maxHP")}, {TEXT("Magic"), TEXT("mana"), TEXT("maxmana")}};
     M.Tokens[0].Conditions = {TEXT("Poisoned"), TEXT("Inspired")}; M.Tokens[0].Initiative = 17.5f;
@@ -47,6 +48,8 @@ bool FTabletopV3RoundTripTest::RunTest(const FString&)
     PlayerMacro.Event = TEXT("manual"); PlayerMacro.OwnerId = 1; M.Scripts.Add(PlayerMacro);
     FBoardModel R;
     if (!TestTrue(TEXT("V3 save loads"), R.LoadJson(M.ToJson()))) return false;
+    TestTrue(TEXT("The map's diorama presentation is restored"), R.Map().Presentation == EMapPresentation::Diorama);
+    TestTrue(TEXT("Another map retains its tactical presentation"), R.FindMap(2)->Presentation == EMapPresentation::Tactical);
     TestEqual(TEXT("Custom instance attribute restored"), R.Find(1)->Attributes.FindRef(TEXT("mana")), 6.f);
     TestEqual(TEXT("Both status bars restored"), R.Find(1)->Bars.Num(), 2);
     TestEqual(TEXT("Status bar binding restored"), R.Find(1)->Bars[1].MaxAttribute, FString(TEXT("maxmana")));
@@ -115,6 +118,7 @@ bool FTabletopV3BoundsTest::RunTest(const FString&)
     Reject(TEXT("Missing link host rejected"), M);
     M = FBoardModel(); M.Map().Links.Add({TEXT("Unsafe"), TEXT("https://example.com\\file"), false});
     Reject(TEXT("Backslash URL ambiguity rejected"), M);
+    M = FBoardModel(); M.Map().Presentation = EMapPresentation(2); Reject(TEXT("Unknown map presentation rejected"), M);
     return true;
 }
 
@@ -190,7 +194,11 @@ bool FTabletopV3MigrationTest::RunTest(const FString&)
 {
     FBoardModel Source; auto V2 = ReadSave(Source.ToJson()); V2->SetNumberField(TEXT("version"), 2);
     V2->RemoveField(TEXT("tokenDefaults")); V2->RemoveField(TEXT("scripts"));
-    for (const auto& V : V2->GetArrayField(TEXT("maps"))) V->AsObject()->RemoveField(TEXT("links"));
+    for (const auto& V : V2->GetArrayField(TEXT("maps")))
+    {
+        V->AsObject()->RemoveField(TEXT("links"));
+        V->AsObject()->RemoveField(TEXT("presentation"));
+    }
     for (const auto& V : V2->GetArrayField(TEXT("tokens")))
     {
         const auto& T = V->AsObject(); T->RemoveField(TEXT("attributes")); T->RemoveField(TEXT("bars"));
@@ -198,6 +206,7 @@ bool FTabletopV3MigrationTest::RunTest(const FString&)
     }
     FBoardModel R;
     TestTrue(TEXT("Original v2 schema loads"), R.LoadJson(WriteSave(V2)));
+    TestTrue(TEXT("Older maps default to the tactical presentation"), R.Map().Presentation == EMapPresentation::Tactical);
     TestEqual(TEXT("V2 token position retained"), R.Find(1)->Cell, Source.Find(1)->Cell);
     TestEqual(TEXT("V2 receives default HP bar"), R.Find(1)->Bars.Num(), 1);
     TestEqual(TEXT("V2 receives usable creation defaults"), R.TokenDefaults.Sheet.MaxHP, 24);

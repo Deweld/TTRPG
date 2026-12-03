@@ -3,10 +3,10 @@
 ## Boundaries
 
 `TTRPGCore` owns system-neutral campaign records and the offline change-review
-rules. `TTRPGTabletop` provides the local board model, native Slate presentation,
-versioned prototype saves and Lua integration. The editor module prepares the
-host map. Authenticated transport and durable campaign persistence remain future
-work. Core records use stable IDs rather than actor pointers so they can survive
+rules. `TTRPGTabletop` provides the board model, native Slate presentation,
+versioned prototype saves, Lua integration and a direct listen session. The
+editor module prepares the host map. Durable campaign persistence remains open.
+Core records use stable IDs rather than actor pointers so they can survive
 saves, offline copies and alternative interfaces.
 
 A 2D token, a future 3D miniature, and a VR controller should issue commands
@@ -56,7 +56,24 @@ The separate local board model already owns maps, assignments, token instances,
 visibility, movement/combat rules and reviewed forced moves. Slate is an adapter
 over those rules; it does not own a second campaign state. Domain methods check
 ownership and current permissions rather than relying only on disabled buttons.
-The local board is not yet wired to the campaign review model or network commands.
+Live network commands use board methods. Offline campaign review remains separate.
+
+## Direct friend sessions
+
+`TabletopGameMode` and the player controller handle Unreal listen travel, per-host
+invitations, connection lifetime, and snapshot delivery. An invite binds an
+existing participant to one active connection. It stays in memory and is sent
+through the connection handshake. The listen mode is for trusted direct networks.
+
+`FTabletopSession` accepts commands with an identity resolved by the host and an
+expected map ID. Commands use current player permissions, ownership, turn rules,
+and the existing Lua bridge. Browsing as DM and processing a guest command use
+separate role/map contexts on the game thread. The guest receives a filtered
+projection of its assigned map, visible layout and tokens, its own notes, callable
+macro metadata, and eligible public rolls. Campaign saves, background files,
+private tokens, script source and trigger diagnostics stay on the DM. The Unreal
+adapter bounds requests and sends snapshots in acknowledged chunks. Slate guests
+dispatch edit requests and render host state.
 
 ## Local roles and workspace rules
 
@@ -97,8 +114,24 @@ Saved state includes maps, assignments, sheets, images by managed filename, comb
 defaults, instance properties, links and scripts. Entry authority, role, workspace,
 edit lock and event callbacks stay in the running session. Pending forced moves
 and trigger diagnostics clear on load. The UI writes a temporary file before
-replacing Session.json. Back up managed Images alongside it; this local save is
-not a portable asset package or a campaign transaction/approval ledger.
+replacing Session.json. Back up managed Images alongside it. This local save is
+separate from map exchange and the campaign transaction/approval ledger.
+
+Map exchange uses a separate document schema for reusable layout. It carries grid
+and vision settings, walls, lights, unowned non-hidden placements and an optional
+validated image. Import checks the package and capacity, writes any image under a
+new managed filename and publishes a new map with fresh IDs. Packages contain no
+executable entries or host paths. File and image handling is shared with direct
+PNG/JPEG import.
+
+Build gestures collect a preview through the Slate map input adapter and submit
+one bounded layout change on release. `TabletopLayout.cpp` owns wall/light deltas
+and undo/redo. `STabletopMapPaint.cpp` owns the procedural board renderer.
+`TabletopBoardProjection` maps the same board coordinates to either Tactical
+or Diorama and maps cursor positions back to the board, including zoom anchoring.
+Presentation travels in session saves, portable packages, and guest snapshots.
+Play uses the same authoritative board and adds its own workspace and macro
+shortcuts.
 
 ## Restricted script runtime
 
@@ -118,9 +151,9 @@ Manual macros use the invoking role, including shared DM-authored player macros.
 DM-authored automatic events run during Game Play only. In a DM-entry local
 session, the bridge supplies DM host context even during player preview and
 keeps diagnostics out of player view. A standalone Player entry does not have
-an authenticated host and cannot run DM event automations. A future network host
-must construct the context from authenticated identity and filtered campaign
-state; receiving a claimed role or owner ID is insufficient.
+an authenticated host and cannot run DM event automations. A connected player
+uses its host-bound identity, and the host constructs the macro context from
+currently visible and readable state.
 
 The restricted runtime is an initial implementation, not a claim that arbitrary
 imported campaign code has a production security audit. See

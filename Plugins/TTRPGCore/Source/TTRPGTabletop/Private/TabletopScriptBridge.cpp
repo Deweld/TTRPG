@@ -72,8 +72,9 @@ bool FBoardModel::ExecuteScript(const FTabletopScript& S,int32 SelfId,const FStr
     for(const auto& T:Tokens)
     {
         if(!IsVisible(T)) continue;
-        FScriptToken V;V.Id=T.Id;V.MapId=T.MapId;V.OwnerId=T.OwnerId;V.Name=T.Name;V.Conditions=T.Conditions;
-        for(const auto& A:T.Attributes)V.Attributes.Add(A.Key,A.Value);
+        const bool CanReadPrivate = IsDM() || T.OwnerId == ViewingPlayerId;
+        FScriptToken V;V.Id=T.Id;V.MapId=T.MapId;V.OwnerId=CanReadPrivate?T.OwnerId:0;V.Name=T.Name;V.Conditions=T.Conditions;
+        if(CanReadPrivate)for(const auto& A:T.Attributes)V.Attributes.Add(A.Key,A.Value);
         V.Attributes.Add(TEXT("hp"),T.HP);V.Attributes.Add(TEXT("maxHP"),T.Sheet.MaxHP);
         V.Attributes.Add(TEXT("defense"),T.Sheet.Defense);V.Attributes.Add(TEXT("speed"),T.Sheet.Speed);
         V.Attributes.Add(TEXT("x"),T.Cell.X);V.Attributes.Add(TEXT("y"),T.Cell.Y);

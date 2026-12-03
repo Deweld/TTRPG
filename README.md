@@ -59,9 +59,10 @@ Read [the accepted direction](Docs/Product-Decisions.md),
 ## Current implementation
 
 The plugin includes the original in-memory campaign review model and a playable
-local top-down tabletop prototype. Entry selects DM or player; only DM can preview
-a player and return. Map Editor, Game Play, Token Edit and Script workspaces
-separate preparation from play, with a DM layout lock during gameplay.
+top-down tabletop. Build offers wall brushes, area editing, layout undo and map
+exchange. Play keeps dice, macros, sheets and encounter controls close to the
+board. Token Edit and Script retain dedicated workspaces, and a DM can preview a
+player's view.
 
 The prototype has multiple square/hex maps, player assignments, image backgrounds,
 wall-blocked sight/lights, map duplication/deletion, movement budgets, initiative
@@ -76,9 +77,10 @@ See [the prototype guide](Docs/Tabletop-Prototype.md) for launch instructions,
 controls and limits, [the Lua guide](Docs/Tabletop-Scripting.md) for the script API,
 and [validation](Docs/Validation.md) for recorded build/test results.
 
-Networking, Steam, full sheets, campaign persistence, and the offline proposal
-UI remain future work. Local role entry is a workflow boundary, not network
-authentication. Standalone Player entry does not execute DM automatic events.
+Direct friend play uses a DM listen host with participant invites and filtered
+board state. Map packages carry portable layouts and optional images. Internet
+lobbies, background delivery to guests, full campaign persistence and the
+offline proposal workflow remain open.
 
 Work takes place on development branches, with pull requests for review. The
 original `Overview/Outline.txt` is retained; newer accepted decisions are recorded

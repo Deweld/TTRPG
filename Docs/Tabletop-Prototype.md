@@ -1,4 +1,4 @@
-# Playable local tabletop prototype
+# Playable tabletop prototype
 
 The connected Unreal host is `C:/Unreal/TestProject/TestProject.uproject`.
 Open `/TTRPGCore/Maps/TabletopPrototype` and press **Play**, or use the standalone
@@ -8,24 +8,46 @@ controller creates the native Slate interface at runtime. The 2D board,
 
 ## Entry and workspaces
 
-Choose **DM View** or **Player View** when entering. That choice lasts for the
-running session. A DM can preview the selected player's view and return to DM.
-A Player entry cannot become DM or select a different player's identity. Restart
-the prototype to make a new entry choice. This prevents accidental role changes
-in the local interface; authenticated network sessions are still future work.
+Choose **Open as DM**, a local sample character, or **Join a friend**. Local DM
+entry can preview the selected player's view and return. Local player entry stays
+with the chosen character for that run. A friend invite identifies the remote
+player to the host.
 
 | Workspace | Purpose |
 | --- | --- |
-| Map Editor | Prepare maps, layouts, tokens, images, lighting and event bindings. |
-| Game Play | Run the map with macros, links, token status and combat controls. |
+| Build | Prepare maps with fidelity selection, wall tools, undo/redo, tokens, grid, backgrounds and lighting. |
+| Play | Run the board with a dice tray and quick macros. Open Actions & log or Sheet & combat when needed. |
 | Token Edit | Edit the selected instance, ownership, associated sheet and defaults. |
 | Script | Author bounded Lua macros and map/token event scripts. |
 
-Map Editor is DM-only. Game Play starts with map editing locked; the DM can
+Build is DM-only. Play starts with map editing locked. The DM can
 unlock layout tools when needed. Moving controlled tokens and changing gameplay
 status remain available while layout editing is locked. Moving a token while
 preparing a map does not run gameplay triggers. Script mode exposes only the
 macros a player is permitted to read or edit.
+
+## Play with friends
+
+Launch both instances as standalone games. On the DM instance choose **Open as
+DM**, then **Friends → Host on this computer**. The host carries its open table
+into the session, including unsaved work. In **Friends**, copy the invite for
+Mira or Rowan and give that invite and your LAN address to the corresponding
+friend. Use the host's IPv4 address or hostname and, if needed, the port
+(`7777` by default). Use `127.0.0.1:7777` when testing from the same computer.
+
+On the second instance, fill in **Host address** and **Player invite**, then
+choose **Join table**. One connected guest can occupy each invited identity.
+Guests can move owned pieces, edit their own name, current HP and notes, propose
+forced movement, roll dice into the map's shared log and run callable macros.
+Automatic events and shared macros execute on the host. The guest receives only
+its assigned map and filtered board state. Background images are local to the
+DM during friend play. Use **Disconnect** to leave or **Friends → Stop hosting**
+to end the hosted session. Load a different saved table before hosting.
+
+Use direct sessions with trusted friends on the same LAN or another already
+configured direct network. Invites are bound to this run of the host. Give each
+code only to the player it is for. Internet matchmaking, relay and account-based
+identity are pending.
 
 ## Maps and player assignments
 
@@ -33,6 +55,14 @@ The map library lists the DM's maps, each with independent dimensions, grid,
 walls, lights, background image, movement rules, combat state and links. Create
 up to 16 maps, each 4–64 columns and rows. Safe resize refuses to discard walls,
 lights or tokens. The square Watchtower and hex Lantern Cavern are sample maps.
+
+Choose **Map fidelity** when creating a map, or change it later in **Build →
+Grid & image**. **Tactical** looks straight down for precise drafting and quick
+setup. **Diorama** tilts the same board into an angled view with raised stone
+walls, projected artwork and warm lighting around placed torches. Both modes
+use the same cells, drag controls, walls, tokens and scripts. The chosen mode
+travels with the map package and is shown to connected players. Existing maps
+open in Tactical until the DM changes them.
 
 A DM chooses the local player identity, opens the destination map, and brings
 that player there. All of that player's owned characters move to free cells;
@@ -51,6 +81,15 @@ map, an active combat map, or a map with assigned players. Move players away
 first. Deletion removes the map's token instances, scripts and local movement
 proposals, while leaving managed image files available.
 
+In **Build → Maps → Map exchange**, enter a package path to export the current
+map to a new `.tabletop.json` file or to import an existing package as a new map.
+The destination's folder must already exist. A package can include the grid,
+walls, lights, map settings, visible unowned piece placements, and an embedded
+PNG/JPEG background with its alignment. Import allocates fresh IDs and keeps
+everyone on their existing map. Player records, private and owned tokens, sheet
+data, links, scripts and combat state stay in the original session. Use PNG/JPEG
+import in **Grid & image** for maps from other tools.
+
 ## Board controls
 
 | Action | Control |
@@ -64,12 +103,19 @@ proposals, while leaving managed image files available.
 | Return to Select | Escape while the board is focused. |
 | Place character/NPC/crate | With map editing enabled, select a placement tool and click a cell. |
 | Draw/erase blocking walls | With map editing enabled, select the wall tool and click or drag. |
+| Fill/erase a wall area | Select the matching rectangle tool, then drag from corner to corner and release. |
+| Undo/redo layout | Use the buttons in Tools or press Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z with board focus. |
 | Add/change a light | Set the light range, select the light tool and click a cell. |
 
 New player characters use the selected identity when it is assigned to this map.
 Other token ownership can be set explicitly in Token Edit. Tokens cannot overlap
 walls, each other or map bounds. Lights may share a token's cell, but not a wall.
 The local session limit is 512 tokens and 32 lights per map.
+
+One finished brush or rectangle drag is one history entry. Light placement and
+removal also use layout history. Earlier token moves can prevent an undo/redo if
+a piece now occupies a cell the edit would block. History is kept per map for
+the current run and clears after resizing that map or replacing the saved session.
 
 ## Grid and background image
 
@@ -87,8 +133,8 @@ grid opacity help align existing artwork. Returning to the block background
 removes the reference without deleting the file.
 
 Imports are limited to 32 MB compressed, 16 megapixels decoded and 8192 pixels on
-either side. Only PNG/JPEG contents are accepted. These images remain local;
-they are not repository assets, JSON-embedded data, or Unreal Content imports.
+either side. Only PNG/JPEG contents are accepted. Managed images are local files
+and travel as embedded bytes when a DM exports a map package.
 
 ## Vision and lighting
 
@@ -129,8 +175,10 @@ does not calculate push strength, opportunity attacks or other ruleset mechanics
 
 DM repositioning bypasses turn and distance budgets, but still respects bounds,
 walls and occupied destinations. Hidden blockers return a generic unavailable
-message rather than disclosing the hidden token. Game Play also lists permitted
-manual macros and map links; only HTTP/HTTPS links are accepted. Opening a link
+message rather than disclosing the hidden token. Play lists permitted manual
+macros and map links. The dice tray supports d4, d6, d8, d10, d12, d20 and d100.
+The first four enabled accessible macros appear beside it and run with Ctrl+1
+through Ctrl+4 while in Play. Only HTTP/HTTPS links are accepted. Opening a link
 is an explicit user action. DM trigger diagnostics stay out of player view.
 
 ## Token Edit, sheets, conditions and bars
@@ -138,7 +186,8 @@ is an explicit user action. DM trigger diagnostics stay out of player view.
 The basic sheet contains name, current/max HP, defense, speed and notes, plus a
 d20 roll and remaining movement. The owner may edit name, current HP and notes;
 mechanical maxima, defense and speed remain DM-controlled. Other players' visible
-sheets are read-only. Notes and rolls are local; there is no shared network log.
+sheets are read-only. Guests receive their own sheet notes. Visible rolls appear
+in the current map's shared log during friend play.
 
 DM can set ownership, numeric custom attributes, conditions, initiative and status
 bar bindings per instance. Up to four bars bind a label to current and maximum
@@ -193,11 +242,9 @@ restored from files. Selection and event logs reset. Pending forced-move approva
 are transient and clear on successful load; they cannot replay against a reloaded
 board. This local JSON is not the durable campaign proposal/decision ledger.
 
-The prototype remains single-instance. Network host/join, authenticated commands,
-visibility-filtered network payloads and offline player submissions are not wired
-into these controls. The separate campaign-review domain remains the foundation
-for that work. No in-game AI account, API service, upload or paid dependency is
-required.
+The separate campaign-review domain remains the foundation for offline player
+submissions and durable DM decisions. The tabletop, map packages and direct
+friend sessions require no account or paid service.
 
 ## Reproduce in another connected host
 

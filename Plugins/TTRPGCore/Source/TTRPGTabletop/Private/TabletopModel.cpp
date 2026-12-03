@@ -1,4 +1,5 @@
 #include "TabletopModel.h"
+#include "Algo/Find.h"
 
 namespace TTRPG::Tabletop
 {
@@ -120,6 +121,7 @@ bool FBoardModel::ResizeMap(int32 Width,int32 Height)
     for(FIntPoint C:Map().Walls) if(!Fits(C)) {Status=TEXT("Resize would cut off walls. Clear them first."); return false;}
     for(const FMapLight& L:Map().Lights) if(!Fits(L.Cell)) {Status=TEXT("Resize would cut off lights."); return false;}
     for(const FToken& T:Tokens) if(T.MapId==ActiveMapId && !Fits(T.Cell)) {Status=TEXT("Resize would cut off tokens."); return false;}
+    if (Map().Width != Width || Map().Height != Height) LayoutHistory.Remove(ActiveMapId);
     Map().Width=Width; Map().Height=Height; Log(TEXT("Map size updated.")); return true;
 }
 bool FBoardModel::AssignPlayer(int32 Id,int32 MapId)
@@ -243,31 +245,6 @@ bool FBoardModel::Place(ETokenKind Kind,FIntPoint Cell)
     if(Map().bCombat && Kind!=ETokenKind::Prop) Map().TurnOrder.Add(T.Id);
     Log(TEXT("Token placed on the active map.")); return true;
 }
-bool FBoardModel::PaintWall(FIntPoint Cell,bool Add)
-{
-    if(!CanEditMap() || !IsInside(Cell) || (Add && (TokenAt(Cell,false) || Map().Lights.ContainsByPredicate([&](const FMapLight& L){return L.Cell==Cell;})))) return false;
-    if(Add) Map().Walls.Add(Cell); else Map().Walls.Remove(Cell);
-    Status=Add?TEXT("Wall placed: blocks movement and line of sight."):TEXT("Wall removed."); Touch(); return true;
-}
-bool FBoardModel::PaintStroke(FIntPoint From,FIntPoint To,bool Add)
-{
-    if(!CanEditMap() || !IsInside(From) || !IsInside(To)) return false;
-    FVector2D A=Map().Center(From), B=Map().Center(To); int32 Steps=FMath::Max(1,FMath::CeilToInt((B-A).Size()*3)); bool Changed=false;
-    for(int32 I=0; I<=Steps; ++I) Changed|=PaintWall(Map().CellFromPoint(FMath::Lerp(A,B,double(I)/Steps)),Add);
-    return Changed;
-}
-bool FBoardModel::PlaceLight(FIntPoint Cell,float Range,bool Remove)
-{
-    if(!CanEditMap() || !IsInside(Cell)) return false;
-    if(Remove) Map().Lights.RemoveAll([&](const FMapLight& L){return L.Cell==Cell;});
-    else
-    {
-        if(Map().Walls.Contains(Cell) || !FMath::IsFinite(Range) || Range<1 || Range>500) return false;
-        FMapLight* L=Map().Lights.FindByPredicate([&](const FMapLight& V){return V.Cell==Cell;});
-        if(L) L->Range=Range; else if(Map().Lights.Num()<32) Map().Lights.Add({Cell,Range}); else return false;
-    }
-    Log(Remove?TEXT("Light removed."):TEXT("Light placed. Walls block illumination.")); return true;
-}
 bool FBoardModel::ToggleHidden()
 {
     FToken* T=Selected(); if(!IsDM() || !T) return false; T->bHidden=!T->bHidden; Log(TEXT("Token visibility updated.")); return true;
@@ -287,8 +264,16 @@ bool FBoardModel::UpdateSheet(const FCharacterSheet& Sheet,const FString& Name,i
 }
 void FBoardModel::RollD20()
 {
-    const FToken* T=Selected(); if(!T || !CanControl(*T) || T->Kind==ETokenKind::Prop) return;
-    Log(FString::Printf(TEXT("%s rolled d20: %d"),*T->Name,FMath::RandRange(1,20)));
+    RollDice(20);
+}
+int32 FBoardModel::RollDice(int32 Sides)
+{
+    static constexpr int32 SupportedDice[] = {4, 6, 8, 10, 12, 20, 100};
+    const FToken* Token = Selected();
+    if (!Token || !CanControl(*Token) || Token->Kind == ETokenKind::Prop || !Algo::Find(SupportedDice, Sides)) return 0;
+    const int32 Result = FMath::RandRange(1, Sides);
+    Log(FString::Printf(TEXT("%s rolled d%d: %d"), *Token->Name, Sides, Result));
+    return Result;
 }
 bool FBoardModel::HasSight(const FMapData& M,FIntPoint From,FIntPoint To) const
 {
@@ -335,7 +320,9 @@ void FBoardModel::RefreshVision() const
 bool FBoardModel::IsCellVisible(FIntPoint C) const
 {
     if(!IsInside(C)) return false; if(IsDM()) return true;
-    if(!Player() || Player()->MapId!=ActiveMapId) return false; if(!Map().bVision) return true;
+    if(!Player() || Player()->MapId!=ActiveMapId) return false;
+    if(SessionVisibleCells.IsSet()) return SessionVisibleCells->Contains(C);
+    if(!Map().bVision) return true;
     RefreshVision(); return VisibleCells.Contains(C);
 }
 }

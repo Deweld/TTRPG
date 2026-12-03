@@ -112,3 +112,27 @@ proposal integration, packaged builds, a separate-process script security
 boundary, ruleset-specific condition effects, and 3D/VR remain unverified or
 unimplemented. Map deletion and invalid approvals were exercised by automation;
 the live UI checks did not delete the owner's maps.
+
+## Build, Play, map fidelity and friend sessions
+
+Verified December 2, 2026 on the connected UE 5.8.3 Win64 Development editor host.
+The final build succeeded and all 45 `TTRPG.*` automation tests passed, with zero
+failures, warnings or skipped tests. The suite covers the square/hex projection
+and inverse, zoom anchoring and image geometry, brush/rectangle editing and
+history, map package round trips and validation, and guest authority, visibility,
+macro output and protocol decoding. The local report is
+`Saved/TTRPGAutomation/237507dd1a784eb3a2c00c4ca9dc18b8/index.json`.
+
+Native verification confirmed separate Build and Play layouts, drawing and
+undoing a wall rectangle, switching the same map between Tactical and Diorama,
+and moving a token in Diorama with its new cell preserved in Tactical. Two
+standalone game instances on loopback confirmed that a guest joined by invite,
+received the selected Diorama and filtered characters, ran a published Lua
+macro with Ctrl+1 and received its output, moved an owned token, rolled a shared
+d20, and disconnected back to the entry screen. Scratch user directories kept
+the existing campaign save byte-identical. Live testing caught and corrected an
+invite handshake stall by submitting the invite after guest initialization.
+
+Different-machine LAN play, packaged builds, Internet discovery/relay, guest
+image delivery, full 3D authoring, and offline proposal integration remain
+outside this verification.
