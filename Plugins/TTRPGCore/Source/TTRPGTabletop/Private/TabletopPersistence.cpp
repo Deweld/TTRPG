@@ -83,6 +83,63 @@ bool ReadWalls(const FJsonObject& J, FMapData& M)
     return true;
 }
 
+void WriteTerrain(FJsonObject& Layout, const FMapData& Map)
+{
+    if (Map.Terrain.IsEmpty()) return;
+
+    TArray<FIntPoint> Positions;
+    Map.Terrain.GenerateKeyArray(Positions);
+    Positions.Sort([](FIntPoint A, FIntPoint B) { return A.Y == B.Y ? A.X < B.X : A.Y < B.Y; });
+
+    JValues Terrain;
+    Terrain.Reserve(Positions.Num());
+    for (FIntPoint Position : Positions)
+    {
+        const FTerrainCell& CellTerrain = Map.Terrain.FindChecked(Position);
+        const int32 Fields[] = {Position.X, Position.Y, int32(CellTerrain.Surface), int32(CellTerrain.Piece),
+            int32(CellTerrain.SurfaceTint), int32(CellTerrain.PieceTint), int32(CellTerrain.Rotation)};
+        JValues Row;
+        Row.Reserve(UE_ARRAY_COUNT(Fields));
+        for (int32 Value : Fields) Row.Add(MakeShared<FJsonValueNumber>(Value));
+        Terrain.Add(MakeShared<FJsonValueArray>(MoveTemp(Row)));
+    }
+    Layout.SetArrayField(TEXT("terrain"), MoveTemp(Terrain));
+}
+
+bool ReadTerrain(const FJsonObject& Layout, FMapData& Map)
+{
+    if (!Layout.HasField(TEXT("terrain"))) return true;
+
+    const JValues* Terrain = nullptr;
+    if (!Layout.TryGetArrayField(TEXT("terrain"), Terrain) || Terrain->Num() > Map.Width * Map.Height) return false;
+    const int32 Maxima[] = {Map.Width - 1, Map.Height - 1, int32(ETerrainSurface::Count) - 1, int32(ETerrainPiece::Count) - 1,
+        int32(ETerrainTint::Count) - 1, int32(ETerrainTint::Count) - 1, 3};
+
+    Map.Terrain.Reserve(Terrain->Num());
+    for (const auto& Value : *Terrain)
+    {
+        const JValues* Row = nullptr;
+        if (!Value || !Value->TryGetArray(Row) || Row->Num() != UE_ARRAY_COUNT(Maxima)) return false;
+
+        int32 Fields[UE_ARRAY_COUNT(Maxima)];
+        for (int32 Index = 0; Index < Row->Num(); ++Index)
+        {
+            double Number = 0;
+            const auto& Field = (*Row)[Index];
+            if (!Field || Field->Type != EJson::Number || !Field->TryGetNumber(Number) || !FMath::IsFinite(Number)
+                || Number < 0 || Number > Maxima[Index] || Number != FMath::FloorToDouble(Number)) return false;
+            Fields[Index] = int32(Number);
+        }
+
+        const FIntPoint Position(Fields[0], Fields[1]);
+        const FTerrainCell CellTerrain{ETerrainSurface(Fields[2]), ETerrainPiece(Fields[3]), ETerrainTint(Fields[4]),
+            ETerrainTint(Fields[5]), uint8(Fields[6])};
+        if (!CellTerrain.IsValid() || CellTerrain.IsEmpty() || Map.Terrain.Contains(Position)) return false;
+        Map.Terrain.Add(Position, CellTerrain);
+    }
+    return true;
+}
+
 JObject WriteMapLayout(const FMapData& Map)
 {
     auto Layout = MakeShared<FJsonObject>();
@@ -111,6 +168,7 @@ JObject WriteMapLayout(const FMapData& Map)
     }
     Layout->SetArrayField(TEXT("walls"), MoveTemp(Walls));
     Layout->SetArrayField(TEXT("lights"), MoveTemp(Lights));
+    WriteTerrain(*Layout, Map);
     return Layout;
 }
 
@@ -129,7 +187,8 @@ bool ReadMapLayout(const FJsonObject& Layout, FMapData& Map)
         || !Float(Layout, TEXT("gridOpacity"), 0, 1, Map.GridOpacity)
         || !Layout.TryGetBoolField(TEXT("vision"), Map.bVision) || !Layout.TryGetBoolField(TEXT("darkness"), Map.bDarkness)
         || !Layout.TryGetBoolField(TEXT("limitMovement"), Map.bLimitMovement) || !Float(Layout, TEXT("movementLimit"), 0, 1000, Map.MovementLimit)
-        || !ReadWalls(Layout, Map) || !Layout.TryGetArrayField(TEXT("lights"), Lights) || Lights->Num() > 32) return false;
+        || !ReadWalls(Layout, Map) || !ReadTerrain(Layout, Map)
+        || !Layout.TryGetArrayField(TEXT("lights"), Lights) || Lights->Num() > 32) return false;
     Map.Grid = EGrid(Grid);
     Map.Presentation = EMapPresentation(Presentation);
 
@@ -180,6 +239,7 @@ constexpr TCHAR MapPackageFormat[] = TEXT("TTRPG.Tabletop.Map");
 constexpr int32 MapPackageVersion = 1;
 constexpr int32 MaxBackgroundBase64 = FBase64::GetEncodedDataSize(MaxBackgroundBytes);
 constexpr int32 MaxMapPackageBytes = MaxBackgroundBase64 + 1024 * 1024;
+constexpr int32 MaxMapPackageJsonTokens = 64 * 1024; // Includes walls and both terrain layers on every cell of a 64 x 64 map.
 bool Identifier(const FString& Name)
 {
     if (Name.IsEmpty() || Name.Len() > 40) return false;
@@ -309,6 +369,7 @@ FString FBoardModel::ToJson() const
     {
         auto J = CellObject(T.Cell); J->SetNumberField(TEXT("id"), T.Id); J->SetStringField(TEXT("name"), T.Name);
         J->SetNumberField(TEXT("kind"), int32(T.Kind)); J->SetNumberField(TEXT("hp"), T.HP);
+        if (T.MiniatureId.IsValid()) J->SetStringField(TEXT("miniature"), T.MiniatureId.ToString(EGuidFormats::Digits));
         J->SetNumberField(TEXT("map"), T.MapId); J->SetNumberField(TEXT("owner"), T.OwnerId); J->SetBoolField(TEXT("hidden"), T.bHidden);
         J->SetNumberField(TEXT("maxHP"), T.Sheet.MaxHP); J->SetNumberField(TEXT("defense"), T.Sheet.Defense);
         J->SetNumberField(TEXT("speed"), T.Sheet.Speed); J->SetStringField(TEXT("notes"), T.Sheet.Notes);
@@ -411,6 +472,12 @@ bool FBoardModel::LoadJson(const FString& Json)
         if (Version >= 3)
         {
             const JValues* Conditions = nullptr;
+            if ((*J)->HasField(TEXT("miniature")))
+            {
+                FString Miniature;
+                if (T.Kind == ETokenKind::Prop || !Text(**J, TEXT("miniature"), Miniature, 32)
+                    || !FGuid::ParseExact(Miniature, EGuidFormats::Digits, T.MiniatureId) || !T.MiniatureId.IsValid()) return Fail();
+            }
             if (!ReadAttributes(**J, T.Attributes) || !ReadBars(**J, T.Attributes, T.Bars)
                 || !Float(**J, TEXT("initiative"), -1000, 1000, T.Initiative)
                 || !(*J)->TryGetArrayField(TEXT("conditions"), Conditions) || Conditions->Num() > 16) return Fail();
@@ -544,7 +611,7 @@ int32 FBoardModel::LoadMapPackage(const FString& FilePath, FString& OutError)
     JObject Root;
     FString FormatName;
     int32 Version = 0;
-    if (!UnambiguousObjectKeys(Json, 32768) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(MoveTemp(Json)), Root)
+    if (!UnambiguousObjectKeys(Json, MaxMapPackageJsonTokens) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(MoveTemp(Json)), Root)
         || !Root || !Root->HasTypedField<EJson::String>(TEXT("format")) || !Root->HasTypedField<EJson::Number>(TEXT("version"))
         || !Text(*Root, TEXT("format"), FormatName, 32) || FormatName != MapPackageFormat
         || !Int(*Root, TEXT("version"), MapPackageVersion, MapPackageVersion, Version))

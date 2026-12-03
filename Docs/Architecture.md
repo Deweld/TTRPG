@@ -133,6 +133,18 @@ Presentation travels in session saves, portable packages, and guest snapshots.
 Play uses the same authoritative board and adds its own workspace and macro
 shortcuts.
 
+`TabletopTerrain` defines separate surface and piece brushes. The same edit
+history records terrain, wall and light changes. The board, save loader and map
+package reader validate cells and palette enum values independently of rendering.
+`TabletopScenePieces` supplies original mesh geometry and material colors.
+`TabletopMeshProjection` draws those meshes through the board projection.
+
+`TabletopMiniature` reads bounded static meshes from STL or OBJ, welds and reduces
+them, and stores normalized geometry under a managed asset ID. Token records carry
+that ID. The snapshot adapter sends a bounded subset of geometry for visible
+attached tokens. The client has a session-only registry and uses the built-in
+model when an ID cannot be resolved.
+
 ## Restricted script runtime
 
 `FTabletopScriptRuntime` runs bundled Lua source in a fresh bounded state with a

@@ -1,4 +1,5 @@
 #include "TabletopSession.h"
+#include "TabletopSessionMiniatures.h"
 
 namespace TTRPG::Tabletop
 {
@@ -99,6 +100,34 @@ void FTabletopSession::RecordRoll(int32 TokenId, int32 Sides, int32 Result)
     if (Rolls.Num() > 32) Rolls.SetNum(32);
 }
 
+void FTabletopSession::AddVisibleMiniature(const FGuid& Id, FTabletopPlayerSnapshot& Snapshot, FToken& Token, int32& WireBytes)
+{
+    if (!Id.IsValid()) return;
+    if (Snapshot.Miniatures.Contains(Id))
+    {
+        Token.MiniatureId = Id;
+        return;
+    }
+    if (Snapshot.Miniatures.Num() >= MaxSessionMiniatures) return;
+
+    const TSharedPtr<const FTabletopMiniature>* Projected = ProjectedMiniatures.Find(Id);
+    if (!Projected)
+    {
+        const TSharedPtr<const FTabletopMiniature> Original = Board.ResolveMiniature(Id);
+        if (!Original) return;
+        if (ProjectedMiniatures.Num() >= 64) ProjectedMiniatures.Reset();
+        Projected = &ProjectedMiniatures.Add(Id, BuildSessionMiniature(*Original));
+    }
+    if (!*Projected) return;
+
+    const int32 Cost = SessionMiniatureWireBytes(**Projected);
+    if (WireBytes + Cost > MaxSessionMiniatureBytes) return;
+
+    WireBytes += Cost;
+    Snapshot.Miniatures.Add(Id, *Projected);
+    Token.MiniatureId = Id;
+}
+
 bool FTabletopSession::BuildSnapshot(int32 AuthenticatedPlayerId, FTabletopPlayerSnapshot& Out)
 {
     const FLocalPlayer* Player = FindPlayer(Board, AuthenticatedPlayerId);
@@ -132,6 +161,7 @@ bool FTabletopSession::BuildSnapshot(int32 AuthenticatedPlayerId, FTabletopPlaye
             if (!Board.IsCellVisible(Cell)) continue;
             if (Map.bVision) Snapshot.VisibleCells.Add(Cell);
             if (Source.Walls.Contains(Cell)) Map.Walls.Add(Cell);
+            if (const FTerrainCell* Terrain = Source.Terrain.Find(Cell)) Map.Terrain.Add(Cell, *Terrain);
         }
     }
     for (const FMapLight& Light : Source.Lights)
@@ -140,6 +170,7 @@ bool FTabletopSession::BuildSnapshot(int32 AuthenticatedPlayerId, FTabletopPlaye
         if (Link.bPlayerVisible) Map.Links.Add(Link);
 
     TSet<int32> VisibleTokens;
+    int32 MiniatureBytes = 0;
     for (const FToken& Token : Board.Tokens)
     {
         if (!Board.IsVisible(Token)) continue;
@@ -156,6 +187,7 @@ bool FTabletopSession::BuildSnapshot(int32 AuthenticatedPlayerId, FTabletopPlaye
         Visible.Sheet.Speed = Token.Sheet.Speed;
         Visible.Initiative = Token.Initiative;
         Visible.Conditions = Token.Conditions;
+        AddVisibleMiniature(Token.MiniatureId, Snapshot, Visible, MiniatureBytes);
         if (Token.Kind == ETokenKind::Prop) Visible.Bars.Reset();
         if (Token.OwnerId == AuthenticatedPlayerId)
         {
@@ -206,6 +238,8 @@ bool FTabletopSession::ApplySnapshot(FBoardModel& GuestBoard, FTabletopPlayerSna
     GuestBoard.Maps = {MoveTemp(Snapshot.Map)};
     GuestBoard.Players = {MoveTemp(Snapshot.Player)};
     GuestBoard.Tokens = MoveTemp(Snapshot.Tokens);
+    GuestBoard.bSessionMiniaturesOnly = true;
+    GuestBoard.SessionMiniatures = MoveTemp(Snapshot.Miniatures);
     GuestBoard.Scripts = MoveTemp(Snapshot.Macros);
     if (GuestBoard.Map().bVision)
     {

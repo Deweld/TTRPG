@@ -1,11 +1,13 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "TabletopScript.h"
+#include "TabletopMiniature.h"
+#include "TabletopTerrain.h"
 
 namespace TTRPG::Tabletop
 {
 enum class ERole : uint8 { DM, Player };
-enum class ETool : uint8 { Select, Hero, NPC, Prop, Wall, Erase, Light, EraseLight, WallRectangle, EraseRectangle };
+enum class ETool : uint8 { Select, Hero, NPC, Prop, Wall, Erase, Light, EraseLight, WallRectangle, EraseRectangle, Terrain, TerrainRectangle };
 enum class ETokenKind : uint8 { Hero, NPC, Prop };
 enum class EGrid : uint8 { Square, Hex };
 enum class EMapPresentation : uint8 { Tactical, Diorama };
@@ -54,6 +56,7 @@ struct TTRPGTABLETOP_API FToken
     TArray<FString> Conditions;
     TArray<FStatusBar> Bars = {FStatusBar()};
     float Initiative = 0;
+    FGuid MiniatureId;
 };
 struct TTRPGTABLETOP_API FMapLight { FIntPoint Cell; float Range = 30; };
 struct TTRPGTABLETOP_API FMapLink { FString Name; FString Url; bool bPlayerVisible = false; };
@@ -73,6 +76,7 @@ struct TTRPGTABLETOP_API FMapData
     float GridOpacity = .35f;
     TSet<FIntPoint> Walls;
     TArray<FMapLight> Lights;
+    TMap<FIntPoint, FTerrainCell> Terrain;
     bool bVision = false;
     bool bDarkness = false;
     bool bLimitMovement = false;
@@ -156,6 +160,7 @@ public:
     bool SetMapEditingLocked(bool bLocked);
     bool SwitchMap(int32 Id);
     int32 AddMap(const FString& Name, int32 Width, int32 Height, EGrid Grid);
+    int32 AddTerrainStarter(ETerrainStarter Starter);
     int32 DuplicateMap(int32 Id);
     bool DeleteMap(int32 Id);
     // Map packages contain layout and optional art. Import appends a fresh map.
@@ -182,12 +187,18 @@ public:
     bool CollectWallStroke(FIntPoint From, FIntPoint To, bool bAdd, TSet<FIntPoint>& Cells) const;
     void CollectWallRectangle(FIntPoint From, FIntPoint To, bool bAdd, TSet<FIntPoint>& Cells) const;
     bool PaintWalls(const TSet<FIntPoint>& Cells, bool bAdd);
+    bool CollectTerrainStroke(FIntPoint From, FIntPoint To, const FTerrainBrush& Brush, TSet<FIntPoint>& Cells) const;
+    void CollectTerrainRectangle(FIntPoint From, FIntPoint To, const FTerrainBrush& Brush, TSet<FIntPoint>& Cells) const;
+    bool PaintTerrain(const TSet<FIntPoint>& Cells, const FTerrainBrush& Brush);
     bool PlaceLight(FIntPoint Cell, float Range, bool bRemove = false);
     bool CanUndoLayout() const;
     bool CanRedoLayout() const;
     bool UndoLayout();
     bool RedoLayout();
     bool ToggleHidden();
+    bool ImportMiniature(int32 TokenId, const FString& Path, EMiniatureUp Up, FString& OutError);
+    bool SetMiniature(int32 TokenId, const FGuid& Id);
+    TSharedPtr<const FTabletopMiniature> ResolveMiniature(const FGuid& Id) const;
     bool ChangeHP(int32 Delta);
     bool UpdateSheet(const FCharacterSheet& Sheet, const FString& Name, int32 HP);
     bool SetOwner(int32 TokenId, int32 OwnerId);
@@ -210,12 +221,17 @@ public:
     bool LoadJson(const FString& Json);
 private:
     friend class FTabletopSession;
+    bool bSessionMiniaturesOnly = false;
+    TMap<FGuid, TSharedPtr<const FTabletopMiniature>> SessionMiniatures;
     TOptional<TSet<FIntPoint>> SessionVisibleCells;
     enum class ELayoutCellKind : uint8 { Empty, Wall, Light };
     struct FLayoutCellState
     {
         ELayoutCellKind Kind = ELayoutCellKind::Empty;
         float LightRange = 0;
+        FTerrainCell Terrain;
+
+        bool operator==(const FLayoutCellState&) const = default;
     };
     struct FLayoutCellChange
     {
@@ -231,6 +247,8 @@ private:
     };
     TMap<int32, FLayoutHistory> LayoutHistory;
     FLayoutCellState LayoutCell(FIntPoint Cell) const;
+    bool VisitLayoutStroke(FIntPoint From, FIntPoint To, TFunctionRef<bool(FIntPoint)> Visit) const;
+    void VisitLayoutRectangle(FIntPoint From, FIntPoint To, TFunctionRef<void(FIntPoint)> Visit) const;
     bool CanSetWall(FIntPoint Cell, bool bAdd) const;
     bool ApplyLayoutEdit(const FLayoutEdit& Edit, bool bUndo);
     bool CommitLayoutEdit(FLayoutEdit Edit);
@@ -241,6 +259,7 @@ private:
     uint64 TurnGeneration = 0;
     TMap<int32, uint64> MapTurnGenerations;
     void AdvanceTurnGeneration();
+    FToken* EditableMiniatureToken(int32 TokenId);
     int32 NextProposalId = 1;
     bool bRunningScript = false;
     bool ExecuteScript(const FTabletopScript& Script, int32 SelfId, const FString& Event, const FString& EventCondition = FString());

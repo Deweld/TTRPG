@@ -10,9 +10,16 @@ constexpr int32 MaxMapLights = 32;
 
 FBoardModel::FLayoutCellState FBoardModel::LayoutCell(FIntPoint Cell) const
 {
-    if (Map().Walls.Contains(Cell)) return {ELayoutCellKind::Wall, 0};
-    const FMapLight* Light = Map().Lights.FindByPredicate([Cell](const FMapLight& L) { return L.Cell == Cell; });
-    return Light ? FLayoutCellState{ELayoutCellKind::Light, Light->Range} : FLayoutCellState{};
+    const FMapData& Board = Map();
+    FLayoutCellState State;
+    State.Terrain = Board.Terrain.FindRef(Cell);
+    if (Board.Walls.Contains(Cell)) State.Kind = ELayoutCellKind::Wall;
+    else if (const FMapLight* Light = Board.Lights.FindByPredicate([Cell](const FMapLight& L) { return L.Cell == Cell; }))
+    {
+        State.Kind = ELayoutCellKind::Light;
+        State.LightRange = Light->Range;
+    }
+    return State;
 }
 
 bool FBoardModel::CanSetWall(FIntPoint Cell, bool bAdd) const
@@ -20,26 +27,24 @@ bool FBoardModel::CanSetWall(FIntPoint Cell, bool bAdd) const
     return IsInside(Cell) && (!bAdd || (LayoutCell(Cell).Kind != ELayoutCellKind::Light && !TokenAt(Cell, false)));
 }
 
-bool FBoardModel::CollectWallStroke(FIntPoint From, FIntPoint To, bool bAdd, TSet<FIntPoint>& Cells) const
+bool FBoardModel::VisitLayoutStroke(FIntPoint From, FIntPoint To, TFunctionRef<bool(FIntPoint)> Visit) const
 {
     if (!CanEditMap() || !IsInside(From) || !IsInside(To)) return false;
 
-    const FVector2D Start = Map().Center(From);
-    const FVector2D End = Map().Center(To);
+    const FMapData& Board = Map();
+    const FVector2D Start = Board.Center(From);
+    const FVector2D End = Board.Center(To);
     const int32 Steps = FMath::Max(1, FMath::CeilToInt((End - Start).Size() * 3));
     bool bHasEditableCell = false;
     for (int32 Step = 0; Step <= Steps; ++Step)
     {
-        const FIntPoint Cell = Map().CellFromPoint(FMath::Lerp(Start, End, double(Step) / Steps));
-        if (!CanSetWall(Cell, bAdd)) continue;
-
-        bHasEditableCell = true;
-        if (Map().Walls.Contains(Cell) != bAdd) Cells.Add(Cell);
+        const FIntPoint Cell = Board.CellFromPoint(FMath::Lerp(Start, End, double(Step) / Steps));
+        if (Board.Contains(Cell)) bHasEditableCell |= Visit(Cell);
     }
     return bHasEditableCell;
 }
 
-void FBoardModel::CollectWallRectangle(FIntPoint From, FIntPoint To, bool bAdd, TSet<FIntPoint>& Cells) const
+void FBoardModel::VisitLayoutRectangle(FIntPoint From, FIntPoint To, TFunctionRef<void(FIntPoint)> Visit) const
 {
     if (!CanEditMap() || !IsInside(From) || !IsInside(To)) return;
 
@@ -49,10 +54,27 @@ void FBoardModel::CollectWallRectangle(FIntPoint From, FIntPoint To, bool bAdd, 
     {
         for (int32 X = Min.X; X <= Max.X; ++X)
         {
-            const FIntPoint Cell(X, Y);
-            if (Map().Walls.Contains(Cell) != bAdd && CanSetWall(Cell, bAdd)) Cells.Add(Cell);
+            Visit(FIntPoint(X, Y));
         }
     }
+}
+
+bool FBoardModel::CollectWallStroke(FIntPoint From, FIntPoint To, bool bAdd, TSet<FIntPoint>& Cells) const
+{
+    return VisitLayoutStroke(From, To, [this, bAdd, &Cells](FIntPoint Cell)
+    {
+        if (!CanSetWall(Cell, bAdd)) return false;
+        if (Map().Walls.Contains(Cell) != bAdd) Cells.Add(Cell);
+        return true;
+    });
+}
+
+void FBoardModel::CollectWallRectangle(FIntPoint From, FIntPoint To, bool bAdd, TSet<FIntPoint>& Cells) const
+{
+    VisitLayoutRectangle(From, To, [this, bAdd, &Cells](FIntPoint Cell)
+    {
+        if (Map().Walls.Contains(Cell) != bAdd && CanSetWall(Cell, bAdd)) Cells.Add(Cell);
+    });
 }
 
 bool FBoardModel::PaintWall(FIntPoint Cell, bool bAdd)
@@ -79,13 +101,16 @@ bool FBoardModel::PaintWalls(const TSet<FIntPoint>& Cells, bool bAdd)
 {
     if (!CanEditMap()) return false;
 
-    const FLayoutCellState Wall{ELayoutCellKind::Wall, 0};
-    const FLayoutCellState Empty;
     FLayoutEdit Edit;
     for (const FIntPoint Cell : Cells)
     {
         if (Map().Walls.Contains(Cell) != bAdd && CanSetWall(Cell, bAdd))
-            Edit.Add({Cell, bAdd ? Empty : Wall, bAdd ? Wall : Empty});
+        {
+            const FLayoutCellState Before = LayoutCell(Cell);
+            FLayoutCellState After = Before;
+            After.Kind = bAdd ? ELayoutCellKind::Wall : ELayoutCellKind::Empty;
+            Edit.Add({Cell, Before, After});
+        }
     }
     if (!CommitLayoutEdit(MoveTemp(Edit))) return false;
 
@@ -104,7 +129,9 @@ bool FBoardModel::PlaceLight(FIntPoint Cell, float Range, bool bRemove)
         if (Before.Kind == ELayoutCellKind::Wall || !FMath::IsFinite(Range) || Range < 1 || Range > 500) return false;
         if (Before.Kind == ELayoutCellKind::Light && Before.LightRange == Range) return true;
     }
-    const FLayoutCellState After = bRemove ? FLayoutCellState{} : FLayoutCellState{ELayoutCellKind::Light, Range};
+    FLayoutCellState After = Before;
+    After.Kind = bRemove ? ELayoutCellKind::Empty : ELayoutCellKind::Light;
+    After.LightRange = bRemove ? 0 : Range;
     if (!CommitLayoutEdit({{Cell, Before, After}})) return false;
 
     Log(bRemove ? TEXT("Light removed.") : TEXT("Light placed. Walls block illumination."));
@@ -119,8 +146,8 @@ bool FBoardModel::ApplyLayoutEdit(const FLayoutEdit& Edit, bool bUndo)
         const FLayoutCellState& Expected = bUndo ? Change.After : Change.Before;
         const FLayoutCellState& Target = bUndo ? Change.Before : Change.After;
         const FLayoutCellState Actual = LayoutCell(Change.Cell);
-        if (!IsInside(Change.Cell) || Actual.Kind != Expected.Kind || Actual.LightRange != Expected.LightRange
-            || (Target.Kind == ELayoutCellKind::Wall && TokenAt(Change.Cell, false))) return false;
+        if (!IsInside(Change.Cell) || Actual != Expected
+            || (Target.Kind == ELayoutCellKind::Wall && Actual.Kind != ELayoutCellKind::Wall && TokenAt(Change.Cell, false))) return false;
 
         LightCount -= Actual.Kind == ELayoutCellKind::Light;
         LightCount += Target.Kind == ELayoutCellKind::Light;
@@ -144,6 +171,12 @@ bool FBoardModel::ApplyLayoutEdit(const FLayoutEdit& Edit, bool bUndo)
         else if (Previous.Kind == ELayoutCellKind::Light)
         {
             Board.Lights.RemoveAll([&Change](const FMapLight& L) { return L.Cell == Change.Cell; });
+        }
+
+        if (Target.Terrain != Previous.Terrain)
+        {
+            if (Target.Terrain.IsEmpty()) Board.Terrain.Remove(Change.Cell);
+            else Board.Terrain.Add(Change.Cell, Target.Terrain);
         }
     }
     return true;

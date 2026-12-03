@@ -64,6 +64,11 @@ exchange. Play keeps dice, macros, sheets and encounter controls close to the
 board. Token Edit and Script retain dedicated workspaces, and a DM can preview a
 player's view.
 
+Build's terrain palette paints colored floor materials and stamps modeled props
+with a brush or rectangle. River Crossing and Ruined Hall provide editable
+Diorama starters. Token Edit imports static STL and OBJ miniatures into a local
+library for use on character tokens.
+
 The prototype has multiple square/hex maps, player assignments, image backgrounds,
 wall-blocked sight/lights, map duplication/deletion, movement budgets, initiative
 and DM-reviewed forced moves. Token defaults and instance attributes support

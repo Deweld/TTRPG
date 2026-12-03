@@ -23,6 +23,7 @@ struct TTRPGTABLETOP_API FTabletopPlayerSnapshot
     FMapData Map;
     TArray<FIntPoint> VisibleCells;
     TArray<FToken> Tokens;
+    TMap<FGuid, TSharedPtr<const FTabletopMiniature>> Miniatures;
     TArray<FTabletopScript> Macros;
     TArray<FString> Activity;
 };
@@ -54,8 +55,10 @@ private:
     };
 
     void RecordRoll(int32 TokenId, int32 Sides, int32 Result);
+    void AddVisibleMiniature(const FGuid& Id, FTabletopPlayerSnapshot& Snapshot, FToken& Token, int32& WireBytes);
 
     FBoardModel& Board;
     TArray<FRoll> Rolls;
+    TMap<FGuid, TSharedPtr<const FTabletopMiniature>> ProjectedMiniatures;
 };
 }

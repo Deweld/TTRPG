@@ -137,6 +137,16 @@ TSharedRef<SWidget> STabletopView::MapsPanel()
 {
     auto Editing=[this](){return Model->CanEditMap()?EVisibility::Visible:EVisibility::Collapsed;};
     auto DM=[this](){return Model->IsDM()?EVisibility::Visible:EVisibility::Collapsed;};
+    auto CreateStarter=[this](ETerrainStarter Starter)
+    {
+        if(Model->AddTerrainStarter(Starter)==INDEX_NONE) return;
+        Map->LoadBackground();
+        Map->ResetView();
+        NewScript();
+        LeftPage=7;
+        ChooseTerrainBrush();
+        Refresh();
+    };
     return SNew(SVerticalBox)
     +SVerticalBox::Slot().AutoHeight()[Label(TEXT("MAP LIBRARY"),15)]
     +SVerticalBox::Slot().AutoHeight().Padding(0,7)[SAssignNew(MapList,SVerticalBox)]
@@ -160,6 +170,9 @@ TSharedRef<SWidget> STabletopView::MapsPanel()
             NewScript();
             Refresh();
         })]
+        +SVerticalBox::Slot().AutoHeight().Padding(0,10,0,4)[Label(TEXT("STARTER MAPS"))]
+        +SVerticalBox::Slot().AutoHeight().Padding(0,2)[Action(TEXT("River Crossing"),[CreateStarter](){CreateStarter(ETerrainStarter::RiverCrossing);})]
+        +SVerticalBox::Slot().AutoHeight().Padding(0,2)[Action(TEXT("Ruined Hall"),[CreateStarter](){CreateStarter(ETerrainStarter::RuinedHall);})]
         +SVerticalBox::Slot().AutoHeight().Padding(0,5)[Action(TEXT("Duplicate current map"),[this](){if(Model->DuplicateMap(Model->ActiveMapId)!=INDEX_NONE){Map->LoadBackground(); Map->ResetView(); Refresh();}})]
         +SVerticalBox::Slot().AutoHeight()[Action(TEXT("Delete current map..."),[this](){DeleteMapId=Model->ActiveMapId;})]
         +SVerticalBox::Slot().AutoHeight()[SNew(SVerticalBox).Visibility_Lambda([this](){return DeleteMapId!=INDEX_NONE?EVisibility::Visible:EVisibility::Collapsed;})

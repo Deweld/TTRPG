@@ -120,6 +120,7 @@ bool FBoardModel::ResizeMap(int32 Width,int32 Height)
     auto Fits=[=](FIntPoint C){return C.X<Width && C.Y<Height;};
     for(FIntPoint C:Map().Walls) if(!Fits(C)) {Status=TEXT("Resize would cut off walls. Clear them first."); return false;}
     for(const FMapLight& L:Map().Lights) if(!Fits(L.Cell)) {Status=TEXT("Resize would cut off lights."); return false;}
+    for(const auto& Terrain:Map().Terrain) if(!Fits(Terrain.Key)) {Status=TEXT("Resize would cut off terrain. Erase affected cells first."); return false;}
     for(const FToken& T:Tokens) if(T.MapId==ActiveMapId && !Fits(T.Cell)) {Status=TEXT("Resize would cut off tokens."); return false;}
     if (Map().Width != Width || Map().Height != Height) LayoutHistory.Remove(ActiveMapId);
     Map().Width=Width; Map().Height=Height; Log(TEXT("Map size updated.")); return true;

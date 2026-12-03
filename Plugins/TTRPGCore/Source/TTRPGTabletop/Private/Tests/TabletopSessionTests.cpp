@@ -2,6 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "TabletopSessionMiniatures.h"
 
 using namespace TTRPG::Tabletop;
 
@@ -62,6 +63,11 @@ bool FTabletopSessionPrivacyTest::RunTest(const FString&)
     Host.Tokens[1].Cell = {7, 12};
     Host.Tokens[1].Sheet.Notes = TEXT("Private notes");
     Host.Tokens[1].Attributes.Add(TEXT("secret"), 42);
+    const FIntPoint VisibleTerrainCell(7, 12);
+    const FIntPoint UnseenTerrainCell(16, 7);
+    const FTerrainCell Terrain{ETerrainSurface::Wood, ETerrainPiece::Arch, ETerrainTint::Gold, ETerrainTint::Slate, 3};
+    Host.Map().Terrain.Add(VisibleTerrainCell, Terrain);
+    Host.Map().Terrain.Add(UnseenTerrainCell, Terrain);
 
     FTabletopScript Shared;
     Shared.Id = 1;
@@ -93,6 +99,8 @@ bool FTabletopSessionPrivacyTest::RunTest(const FString&)
     TestTrue(TEXT("Managed image reference stays local"), Snapshot.Map.ImagePath.IsEmpty());
     TestTrue(TEXT("Host presentation is included in the projection"), Snapshot.Map.Presentation == EMapPresentation::Diorama);
     TestTrue(TEXT("Caller-only macro output does not enter the snapshot activity"), Snapshot.Activity.IsEmpty());
+    TestTrue(TEXT("Only visible terrain reaches the projection"), Snapshot.Map.Terrain.Num() == 1
+        && Snapshot.Map.Terrain.FindRef(VisibleTerrainCell) == Terrain && !Snapshot.Map.Terrain.Contains(UnseenTerrainCell));
 
     TArray<uint8> Bytes;
     TestTrue(TEXT("Projection encodes successfully"), FTabletopSession::EncodeSnapshot(Snapshot, Bytes));
@@ -101,7 +109,7 @@ bool FTabletopSessionPrivacyTest::RunTest(const FString&)
     TestTrue(TEXT("Macro name is present without source"), Decoded.Macros.Num() == 1 && Decoded.Macros[0].Name == Shared.Name && Decoded.Macros[0].Source.IsEmpty());
     if (Bytes.IsEmpty()) return false;
     const uint8 WireVersion = Bytes[0];
-    Bytes[0] = 1;
+    Bytes[0] = 2;
     TestFalse(TEXT("Older snapshots need a matching build"), FTabletopSession::DecodeSnapshot(Bytes, Decoded));
     Bytes[0] = WireVersion;
     Bytes.Pop();
@@ -111,6 +119,7 @@ bool FTabletopSessionPrivacyTest::RunTest(const FString&)
     TestTrue(TEXT("First projection enters a guest as their player"), FTabletopSession::ApplySnapshot(Guest, MoveTemp(Decoded)));
     TestEqual(TEXT("Guest only has one assigned map"), Guest.Maps.Num(), 1);
     TestTrue(TEXT("Guest sees the assigned map presentation"), Guest.Map().Presentation == EMapPresentation::Diorama);
+    TestTrue(TEXT("Guest receives both terrain layers, their tints and rotation"), Guest.Map().Terrain.FindRef(VisibleTerrainCell) == Terrain);
     TestFalse(TEXT("Guest cannot switch to DM"), Guest.IsDMEntry());
     TestTrue(TEXT("Visibility mask matches the host"), Guest.IsCellVisible({7, 12}) && !Guest.IsCellVisible({16, 7}));
     const FToken* Owned = Guest.Find(1);
@@ -121,6 +130,95 @@ bool FTabletopSessionPrivacyTest::RunTest(const FString&)
     Guest.Status = MacroMessage;
     TestTrue(TEXT("A later board projection is applied"), FTabletopSession::ApplySnapshot(Guest, MoveTemp(Snapshot)));
     TestEqual(TEXT("Later projections preserve caller-only macro output"), Guest.Status, MacroMessage);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTabletopSessionTerrainWireTest, "TTRPG.Tabletop.Session.TerrainWireValidation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FTabletopSessionTerrainWireTest::RunTest(const FString&)
+{
+    FTabletopPlayerSnapshot Snapshot;
+    const FIntPoint First(4, 5), Second(5, 5);
+    const FTerrainCell Grass{ETerrainSurface::Grass, ETerrainPiece::None, ETerrainTint::Moss, ETerrainTint::Natural, 0};
+    const FTerrainCell Rock{ETerrainSurface::None, ETerrainPiece::Boulder, ETerrainTint::Natural, ETerrainTint::Slate, 1};
+    Snapshot.Map.Terrain.Add(First, Grass);
+    Snapshot.Map.Terrain.Add(Second, Rock);
+    TArray<uint8> Ordered;
+    TestTrue(TEXT("Projection encodes a paint layer and a shape layer"), FTabletopSession::EncodeSnapshot(Snapshot, Ordered));
+
+    Snapshot.Map.Terrain.Reset();
+    Snapshot.Map.Terrain.Add(Second, Rock);
+    Snapshot.Map.Terrain.Add(First, Grass);
+    TArray<uint8> Reordered;
+    TestTrue(TEXT("Terrain insertion order does not affect wire bytes"), FTabletopSession::EncodeSnapshot(Snapshot, Reordered) && Ordered == Reordered);
+
+    Snapshot.Map.Terrain.FindChecked(Second).Rotation = 4;
+    TestFalse(TEXT("Impossible piece rotation is rejected"), FTabletopSession::EncodeSnapshot(Snapshot, Reordered));
+    Snapshot.Map.Terrain.FindChecked(Second) = Rock;
+    Snapshot.Map.bVision = true;
+    Snapshot.VisibleCells = {First};
+    TestFalse(TEXT("A projection cannot serialize terrain outside its visibility mask"), FTabletopSession::EncodeSnapshot(Snapshot, Reordered));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTabletopSessionMiniatureWireTest, "TTRPG.Tabletop.Session.MiniatureWireValidation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FTabletopSessionMiniatureWireTest::RunTest(const FString&)
+{
+    constexpr int32 Side = 30;
+    FTabletopMiniature Dense;
+    Dense.Name = TEXT("Private source filename");
+    for (int32 Y = 0; Y < Side; ++Y)
+    {
+        for (int32 X = 0; X < Side; ++X)
+        {
+            Dense.Vertices.Emplace(float(X) * .025f - .3625f, float(Y) * .025f - .3625f, .2f);
+            if (X == 0 || Y == 0) continue;
+            const int32 Index = Y * Side + X;
+            Dense.Triangles.Emplace(Index, Index - 1, Index - Side);
+            Dense.Triangles.Emplace(Index - Side, Index - 1, Index - Side - 1);
+        }
+    }
+    const auto Mesh = BuildSessionMiniature(Dense);
+    if (!TestTrue(TEXT("Dense tabletop geometry reduces to a bounded display mesh"), Mesh.IsValid())) return false;
+    TestTrue(TEXT("Projected model fits a single asset slot"), Mesh->Triangles.Num() <= MaxSessionMiniatureTriangles
+        && Mesh->Vertices.Num() <= MaxSessionMiniatureVertices && !Mesh->Triangles.IsEmpty());
+    TestTrue(TEXT("Projection retains shape without the source filename"), Mesh->Name.IsEmpty());
+
+    FTabletopPlayerSnapshot Snapshot;
+    Snapshot.Player.MapId = Snapshot.Map.Id;
+    FToken& Token = Snapshot.Tokens.AddDefaulted_GetRef();
+    Token.Id = 1;
+    Token.Cell = FIntPoint(1, 1);
+    const FGuid Id = FGuid::NewGuid();
+    Token.MiniatureId = Id;
+    Snapshot.Miniatures.Add(Id, Mesh);
+    TArray<uint8> Bytes;
+    if (!TestTrue(TEXT("Visible mesh can travel as a bounded dictionary entry"), FTabletopSession::EncodeSnapshot(Snapshot, Bytes))) return false;
+    FTabletopPlayerSnapshot Decoded;
+    if (!TestTrue(TEXT("Mesh projection decodes"), FTabletopSession::DecodeSnapshot(Bytes, Decoded))) return false;
+    const auto DecodedMesh = Decoded.Miniatures.FindRef(Id);
+    if (!TestTrue(TEXT("Decoded geometry is retained by its ID"), DecodedMesh.IsValid())) return false;
+    TestTrue(TEXT("Mesh vertex and face counts round trip"), DecodedMesh->Triangles == Mesh->Triangles
+        && DecodedMesh->Vertices.Num() == Mesh->Vertices.Num());
+    TestTrue(TEXT("Wire positions preserve the display shape to the quantization tolerance"),
+        DecodedMesh->Vertices[0].Equals(Mesh->Vertices[0], .001f));
+
+    FBoardModel Guest;
+    TestTrue(TEXT("Projection updates a guest board"), FTabletopSession::ApplySnapshot(Guest, MoveTemp(Decoded)));
+    TestTrue(TEXT("Guest resolves the visible attachment without a local file"), Guest.ResolveMiniature(Id).IsValid());
+    Snapshot.Tokens[0].MiniatureId.Invalidate();
+    TestFalse(TEXT("An unattached miniature must never enter the wire payload"), FTabletopSession::EncodeSnapshot(Snapshot, Bytes));
+    Snapshot.Tokens[0].MiniatureId = Id;
+    auto Malformed = MakeShared<FTabletopMiniature>(*Mesh);
+    Malformed->Triangles[0].X = 65536;
+    Snapshot.Miniatures.Add(Id, Malformed);
+    TestFalse(TEXT("Out-of-range face indexes are rejected before integer packing"), FTabletopSession::EncodeSnapshot(Snapshot, Bytes));
+    Snapshot.Miniatures.Reset();
+    TestFalse(TEXT("A reference without its mesh is rejected"), FTabletopSession::EncodeSnapshot(Snapshot, Bytes));
+    Snapshot.Tokens[0].MiniatureId.Invalidate();
+    TestTrue(TEXT("Applying the next projection removes hidden geometry from guest state"),
+        FTabletopSession::ApplySnapshot(Guest, MoveTemp(Snapshot)) && !Guest.ResolveMiniature(Id));
     return true;
 }
 #endif

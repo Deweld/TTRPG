@@ -175,3 +175,25 @@ independent of movement, campaign state, and scripting.
 Open decisions include the first third-party map adapter, managed distribution of
 background art to guests, Internet lobby/relay and account identity, offline
 review integration, true 3D scene authoring and VR.
+
+## Terrain kit and character miniatures
+
+The owner asked for a fast, block-based creation workflow with colored shapes
+and more natural tabletop models. Build supports two independent decorative
+layers in each square or hex cell. Floors offer materials such as grass, water,
+and lava. A cell can also hold a rotated, tinted tree, boulder, pillar, arch,
+stair or platform. Brushes and area rectangles share layout undo/redo. River
+Crossing and Ruined Hall start as new editable maps with Diorama selected.
+
+Built-in adventurers, guards, crates and chests use original faceted meshes in
+Diorama. The first imported character asset formats are STL and geometry-only
+OBJ, matching the static miniature workflow. Imported geometry is normalized and
+managed in the local miniature library, separate from campaign JSON. A snapshot
+can carry simplified geometry for visible models. Tactical uses clear token
+markers. Map packages carry terrain layout and optional artwork, while token
+miniatures stay attached to their session records.
+
+Terrain visuals leave gameplay movement and sight rules with the existing wall
+and light tools. Multi-level traversal, stairs as navigation, automatic terrain
+effects, textured and animated character imports, and free-camera 3D scene
+authoring are open product decisions.

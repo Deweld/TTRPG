@@ -1,5 +1,6 @@
 #include "STabletopView.h"
 #include "TabletopBoardProjection.h"
+#include "TabletopMeshProjection.h"
 #include "TabletopFiles.h"
 #include "InputCoreTypes.h"
 #include "IImageWrapper.h"
@@ -58,17 +59,53 @@ FIntPoint STabletopMap::CellAt(const FGeometry& Geometry, FVector2D LocalPoint) 
 {
     return Model->Map().CellFromPoint(BoardProjection(Geometry).FromScreen(LocalPoint));
 }
+
+const FToken* STabletopMap::PickToken(const FGeometry& Geometry,FVector2D Local,FIntPoint Cell) const
+{
+    const FToken* Piece=Model->TokenAt(Cell);
+    if(Piece) return Piece;
+
+    const auto Projection=BoardProjection(Geometry);
+    const float Scale=Projection.CellSize();
+    if(!Projection.IsDiorama() || Scale<FTabletopMeshProjection::MinimumDetailedScale) return nullptr;
+
+    double Closest=MAX_dbl;
+    for(const FToken& Token:Model->Tokens)
+    {
+        if(!Model->IsVisible(Token)) continue;
+        const FVector2D Offset=(Local-Projection.ToScreen(Model->Map().Center(Token.Cell)))/Scale;
+        if(FMath::Abs(Offset.X)>.33 || Offset.Y>=0. || Offset.Y<-1.25) continue;
+        const float DefaultHeight=Token.Kind==ETokenKind::Prop?.42f:1.28f;
+        float Height=DefaultHeight;
+        if(const auto Mesh=Model->ResolveMiniature(Token.MiniatureId))
+        {
+            Height=0.f;
+            for(const FVector3f Vertex:Mesh->Vertices) Height=FMath::Max(Height,Vertex.Z);
+        }
+        if(Offset.Y<-(Height*FTabletopMeshProjection::HeightScale+.12)) continue;
+        const double Distance=FMath::Abs(Offset.X)+FMath::Abs(Offset.Y)*.38;
+        if(Distance<Closest)
+        {
+            Closest=Distance;
+            Piece=&Token;
+        }
+    }
+    return Piece;
+}
 namespace
 {
 bool IsRectangleTool(ETool Tool)
 {
-    return Tool == ETool::WallRectangle || Tool == ETool::EraseRectangle;
+    return Tool == ETool::WallRectangle || Tool == ETool::EraseRectangle || Tool == ETool::TerrainRectangle;
 }
 
 bool IsWallTool(ETool Tool)
 {
-    return Tool == ETool::Wall || Tool == ETool::Erase || IsRectangleTool(Tool);
+    return Tool == ETool::Wall || Tool == ETool::Erase || Tool == ETool::WallRectangle || Tool == ETool::EraseRectangle;
 }
+
+bool IsTerrainTool(ETool Tool) { return Tool == ETool::Terrain || Tool == ETool::TerrainRectangle; }
+bool IsLayoutTool(ETool Tool) { return IsWallTool(Tool) || IsTerrainTool(Tool); }
 
 bool IsAddingWalls(ETool Tool)
 {
@@ -92,7 +129,7 @@ void STabletopMap::ApplyTool(FIntPoint Cell)
 
 bool STabletopMap::HasActiveLayoutGesture() const
 {
-    return IsWallTool(LayoutGestureTool) && LayoutGestureMapId == Model->ActiveMapId
+    return IsLayoutTool(LayoutGestureTool) && LayoutGestureMapId == Model->ActiveMapId
         && LayoutGestureTool == Model->Tool && Model->CanEditMap();
 }
 
@@ -101,6 +138,7 @@ void STabletopMap::UpdateLayoutPreview(FIntPoint Cell)
     if (!HasActiveLayoutGesture()) return;
 
     const bool bAdd = IsAddingWalls(LayoutGestureTool);
+    const bool bTerrain = IsTerrainTool(LayoutGestureTool);
     if (IsRectangleTool(LayoutGestureTool))
     {
         const FMapData& Board = Model->Map();
@@ -109,13 +147,15 @@ void STabletopMap::UpdateLayoutPreview(FIntPoint Cell)
         if (Cell != LastBrush)
         {
             LayoutPreview.Reset();
-            Model->CollectWallRectangle(BrushAnchor, Cell, bAdd, LayoutPreview);
+            if (bTerrain) Model->CollectTerrainRectangle(BrushAnchor, Cell, LayoutTerrainBrush, LayoutPreview);
+            else Model->CollectWallRectangle(BrushAnchor, Cell, bAdd, LayoutPreview);
         }
     }
     else if (Cell != LastBrush && Model->IsInside(Cell))
     {
         const FIntPoint Start = Model->IsInside(LastBrush) ? LastBrush : Cell;
-        Model->CollectWallStroke(Start, Cell, bAdd, LayoutPreview);
+        if (bTerrain) Model->CollectTerrainStroke(Start, Cell, LayoutTerrainBrush, LayoutPreview);
+        else Model->CollectWallStroke(Start, Cell, bAdd, LayoutPreview);
     }
     LastBrush = Cell;
 }
@@ -169,16 +209,17 @@ FReply STabletopMap::OnMouseButtonDown(const FGeometry& G, const FPointerEvent& 
 
     if (Model->Tool != ETool::Select)
     {
-        if (IsWallTool(Model->Tool) && Model->CanEditMap() && Model->IsInside(Hover))
+        if (IsLayoutTool(Model->Tool) && Model->CanEditMap() && Model->IsInside(Hover))
         {
             BrushAnchor = Hover;
             LayoutGestureTool = Model->Tool;
             LayoutGestureMapId = Model->ActiveMapId;
+            LayoutTerrainBrush = TerrainBrush;
             UpdateLayoutPreview(Hover);
         }
         else ApplyTool(Hover);
     }
-    else if (const FToken* T = Model->TokenAt(Hover))
+    else if (const FToken* T = PickToken(G,LastPointer,Hover))
     {
         const int32 Id = T->Id;
         DragId = (Model->CanControl(*T) || Model->CanRequestForcedMove(*T)) ? Id : INDEX_NONE;
@@ -209,7 +250,8 @@ FReply STabletopMap::OnMouseButtonUp(const FGeometry& G, const FPointerEvent& E)
     if (HasActiveLayoutGesture())
     {
         UpdateLayoutPreview(CellAt(G, P));
-        Model->PaintWalls(LayoutPreview, IsAddingWalls(LayoutGestureTool));
+        if (IsTerrainTool(LayoutGestureTool)) Model->PaintTerrain(LayoutPreview, LayoutTerrainBrush);
+        else Model->PaintWalls(LayoutPreview, IsAddingWalls(LayoutGestureTool));
     }
     else if (DragId != INDEX_NONE && (P - PressPointer).Size() > 4)
     {

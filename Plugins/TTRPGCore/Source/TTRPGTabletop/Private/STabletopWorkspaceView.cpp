@@ -113,6 +113,7 @@ TSharedRef<SWidget> STabletopView::TokenPanel()
     return SNew(SVerticalBox)
     +SVerticalBox::Slot().AutoHeight()[Label(TEXT("TOKEN INSTANCE"),15)]
     +SVerticalBox::Slot().AutoHeight().Padding(0,7)[LiveText([this](){const auto* T=Model->Selected();return T?FString::Printf(TEXT("%s / ID %d\nOwner: %d"),*T->Name,T->Id,T->OwnerId):TEXT("Select a token on the board or roster.");})]
+    +SVerticalBox::Slot().AutoHeight().Padding(0,6,0,14)[MiniaturePanel()]
     +SVerticalBox::Slot().AutoHeight()[Guard(SNew(SVerticalBox)
         +SVerticalBox::Slot().AutoHeight()[Action(TEXT("Owner: DM / unowned"),[this](){Model->SetOwner(Model->SelectedId,0);})]
         +SVerticalBox::Slot().AutoHeight().Padding(0,4)[Action(TEXT("Owner: Mira's player"),[this](){Model->SetOwner(Model->SelectedId,1);})]
@@ -304,6 +305,10 @@ void STabletopView::Construct(const FArguments& Args)
         })[Action(LeftNames[I],[this,I](){LeftPage=I;},true)];
         (I<2?First:I<4?Second:Third)->AddSlot().FillWidth(1).Padding(2)[Button];
     }
+    First->AddSlot().FillWidth(1).Padding(2)[SNew(SBox).Visibility_Lambda([this]()
+    {
+        return Model->CanEditMap()?EVisibility::Visible:EVisibility::Collapsed;
+    })[Action(TEXT("Terrain"),[this](){LeftPage=7;ChooseTerrainBrush();},true)]];
     LeftTabs->AddSlot().AutoHeight()[First];LeftTabs->AddSlot().AutoHeight()[Second];LeftTabs->AddSlot().AutoHeight()[Third];
     auto RightTabs=SNew(SVerticalBox).Visibility_Lambda([this](){return Model->Workspace==EWorkspace::Script?EVisibility::Collapsed:EVisibility::Visible;});
     auto RightFirst=SNew(SHorizontalBox),RightSecond=SNew(SHorizontalBox);
@@ -321,7 +326,8 @@ void STabletopView::Construct(const FArguments& Args)
             +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[GameplayPanel()]]
             +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[LightingPanel()]]
             +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[ScriptLibrary()]]
-            +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[FriendsPanel()]]];
+            +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[FriendsPanel()]]
+            +SWidgetSwitcher::Slot()[SNew(SScrollBox)+SScrollBox::Slot()[TerrainPanel()]]];
     auto RightPane=SNew(SVerticalBox)
         +SVerticalBox::Slot().AutoHeight()[RightTabs]
         +SVerticalBox::Slot().FillHeight(1).Padding(5,10)[SNew(SWidgetSwitcher).WidgetIndex_Lambda([this](){return Model->Workspace==EWorkspace::Script?5:RightPage;})

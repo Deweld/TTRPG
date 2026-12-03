@@ -64,6 +64,22 @@ use the same cells, drag controls, walls, tokens and scripts. The chosen mode
 travels with the map package and is shown to connected players. Existing maps
 open in Tactical until the DM changes them.
 
+### Terrain palette
+
+Open **Build → Terrain**, choose a surface or piece, then click or drag on the
+board. **Brush** follows the drag and **Rectangle** fills the area on release.
+Surfaces include grass, stone, wood, sand, water, lava and snow. Pieces include
+pillars, boulders, trees, arches, stairs and platforms. Choose a color or select
+**Natural** for the material's original color. **Rotate 90°** sets the orientation
+for future pieces. **Clear floor** and **Clear prop** erase their respective
+layers. A single drag is one action in the same Undo/Redo history as walls and
+lights. Both layers are available on square and hex maps.
+
+**Build → Maps → Starter maps** creates a new **River Crossing** or **Ruined
+Hall** with terrain, lighting and Diorama already set up. These maps are editable
+and can be shared through Map exchange. Water and lava animate in Diorama. The
+terrain layers are decorative. Use the wall tool for movement and sight blockers.
+
 A DM chooses the local player identity, opens the destination map, and brings
 that player there. All of that player's owned characters move to free cells;
 other players remain on their maps. DM browsing does not move anyone. A full
@@ -85,7 +101,8 @@ In **Build → Maps → Map exchange**, enter a package path to export the curre
 map to a new `.tabletop.json` file or to import an existing package as a new map.
 The destination's folder must already exist. A package can include the grid,
 walls, lights, map settings, visible unowned piece placements, and an embedded
-PNG/JPEG background with its alignment. Import allocates fresh IDs and keeps
+PNG/JPEG background with its alignment. Surface materials, pieces, colors and
+piece orientation travel with the package. Import allocates fresh IDs and keeps
 everyone on their existing map. Player records, private and owned tokens, sheet
 data, links, scripts and combat state stay in the original session. Use PNG/JPEG
 import in **Grid & image** for maps from other tools.
@@ -182,6 +199,31 @@ through Ctrl+4 while in Play. Only HTTP/HTTPS links are accepted. Opening a link
 is an explicit user action. DM trigger diagnostics stay out of player view.
 
 ## Token Edit, sheets, conditions and bars
+
+### Character miniatures
+
+In **Diorama**, heroes and NPCs have modeled figures, and props have modeled crates
+and chests. Select a character as DM and open **Token Edit → Miniature**. Paste a
+local `.stl` or `.obj` path and choose **Import to selected token**. STL supports
+ASCII and binary. OBJ carries mesh geometry. Export a triangulated mesh for the
+most predictable result. **Auto** uses Z up for STL and Y up for OBJ. Override
+the axis when the asset lies on its side. [Blender OBJ export](https://docs.blender.org/manual/en/latest/files/import_export/obj.html)
+
+Imported meshes fit inside the token footprint and appear on the selected token
+in Diorama. The library manages up to 128 assets in
+`Saved/TabletopPrototype/Miniatures`. **Choose from miniature library** reuses
+an asset on another character. **Use built-in miniature** resets the token's
+appearance. Source files are limited to 32 MB and 250,000 triangles, and models
+are reduced to at most 24,000 displayed triangles. Back up the Miniatures folder
+with your saved session to retain its assets.
+
+Friend play can send simplified geometry for up to 12 visible imports, with a
+24 KiB total geometry budget and at most 512 vertices and 512 faces per model.
+Guests see the built-in figure when an import exceeds that budget. Both machines
+need the same Wayfarer build. Textures and animations are outside the current
+importer. Map packages carry the board terrain and background artwork.
+
+### Sheets and token properties
 
 The basic sheet contains name, current/max HP, defense, speed and notes, plus a
 d20 roll and remaining movement. The owner may edit name, current HP and notes;

@@ -136,3 +136,20 @@ invite handshake stall by submitting the invite after guest initialization.
 Different-machine LAN play, packaged builds, Internet discovery/relay, guest
 image delivery, full 3D authoring, and offline proposal integration remain
 outside this verification.
+
+## Terrain kit and miniature import
+
+Verified December 2, 2026 against the connected UE 5.8.3 Win64 Development host.
+The build succeeded and all 52 `TTRPG.*` tests passed with zero failures,
+warnings or skipped tests. New coverage includes separate terrain layers and
+layout history, dense map package round trips, both starter maps, STL/OBJ import
+and managed storage, and visibility-filtered terrain and miniature transfer. The
+local report is `Saved/TTRPGAutomation/4533c5a3045e41eba42df16bd1a33a53/index.json`.
+
+Native checks created River Crossing, painted and undid a lava rectangle,
+exported and imported the layered map as a new map, selected a modeled figure,
+imported a synthetic Z-up OBJ and reused it from the library. The scene and
+miniature reloaded after restart. A second Unreal instance with a clean local
+library joined on loopback and displayed the terrain, bridge and imported model.
+The original campaign save was checked separately. Different-machine and
+packaged builds remain outside this verification.

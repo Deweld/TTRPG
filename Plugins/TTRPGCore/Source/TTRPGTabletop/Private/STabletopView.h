@@ -38,11 +38,13 @@ public:
     bool LoadBackground();
     bool ImportBackground(const FString& Path);
     float LightRange = 30;
+    TTRPG::Tabletop::FTerrainBrush TerrainBrush;
 private:
     FOnTabletopMove MoveRequested;
     FOnTabletopMove ForcedMoveRequested;
     TTRPG::Tabletop::FTabletopBoardProjection BoardProjection(const FGeometry&) const;
     FIntPoint CellAt(const FGeometry&, FVector2D Local) const;
+    const TTRPG::Tabletop::FToken* PickToken(const FGeometry&, FVector2D Local, FIntPoint Cell) const;
     void ApplyTool(FIntPoint Cell);
     bool HasActiveLayoutGesture() const;
     void UpdateLayoutPreview(FIntPoint Cell);
@@ -57,6 +59,7 @@ private:
     FIntPoint BrushAnchor{-1, -1};
     FIntPoint LastBrush{-1, -1};
     TSet<FIntPoint> LayoutPreview;
+    TTRPG::Tabletop::FTerrainBrush LayoutTerrainBrush;
     TTRPG::Tabletop::ETool LayoutGestureTool = TTRPG::Tabletop::ETool::Select;
     int32 LayoutGestureMapId = INDEX_NONE;
     int32 DragId = INDEX_NONE;
@@ -103,6 +106,9 @@ private:
     TSharedRef<SWidget> PresentationPicker(TFunction<TTRPG::Tabletop::EMapPresentation()> Get, TFunction<void(TTRPG::Tabletop::EMapPresentation)> Set);
     TSharedRef<SWidget> MapsPanel();
     TSharedRef<SWidget> ToolsPanel();
+    TSharedRef<SWidget> TerrainPanel();
+    TSharedRef<SWidget> MiniaturePanel();
+    void ChooseTerrainBrush();
     TSharedRef<SWidget> SettingsPanel();
     TSharedRef<SWidget> SheetPanel();
     TSharedRef<SWidget> VisionPanel();
@@ -154,6 +160,8 @@ private:
     bool bNewHex = false;
     TTRPG::Tabletop::EMapPresentation NewMapPresentation = TTRPG::Tabletop::EMapPresentation::Tactical;
     FString ImportPath;
+    FString MiniaturePath;
+    TTRPG::Tabletop::EMiniatureUp MiniatureUp = TTRPG::Tabletop::EMiniatureUp::Auto;
     FString MapPackagePath;
     FString FriendAddress = TEXT("127.0.0.1");
     FString FriendInvite;
